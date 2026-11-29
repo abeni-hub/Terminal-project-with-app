@@ -210,6 +210,24 @@ export const realApi = {
   dashboard: {
     get: () => get<any>('/dashboard'),
     getDispatcher: (userId: string) => get<any>(`/dashboard/dispatcher/${userId}`),
+    getAnalytics: (params?: {
+      terminalId?: string;
+      period?: string;
+      startDate?: string;
+      endDate?: string;
+      vehicleType?: string;
+      paymentStatus?: string;
+    }) =>
+      get<import('@/src/types/dashboard').BureauAnalyticsData>(
+        `/dashboard/analytics${qs({
+          terminalId: params?.terminalId,
+          period: params?.period,
+          startDate: params?.startDate,
+          endDate: params?.endDate,
+          vehicleType: params?.vehicleType,
+          paymentStatus: params?.paymentStatus,
+        })}`,
+      ),
   },
 
   vehicleAccounts: {

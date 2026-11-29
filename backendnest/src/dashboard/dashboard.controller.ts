@@ -1,4 +1,4 @@
-import { Controller, Get, Param, UseGuards } from '@nestjs/common';
+import { Controller, Get, Param, Query, UseGuards } from '@nestjs/common';
 import { DashboardService } from './dashboard.service';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../common/decorators/permissions.decorator';
@@ -16,6 +16,27 @@ export class DashboardController {
   @RequirePermissions('dashboard.view')
   @ApiOperation({ summary: 'Get admin dashboard data' })
   getDashboard() { return this.service.getDashboardData(); }
+
+  @Get('analytics')
+  @RequirePermissions('dashboard.view')
+  @ApiOperation({ summary: 'Get dynamic PowerBI-style Transport Bureau & per-terminal analytics' })
+  getAnalytics(
+    @Query('terminalId') terminalId?: string,
+    @Query('period') period?: 'today' | 'weekly' | 'monthly' | 'quarterly' | 'custom',
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+    @Query('vehicleType') vehicleType?: string,
+    @Query('paymentStatus') paymentStatus?: string,
+  ) {
+    return this.service.getBureauAnalytics({
+      terminalId,
+      period,
+      startDate,
+      endDate,
+      vehicleType,
+      paymentStatus,
+    });
+  }
 
   @Get('dispatcher')
   @RequirePermissions('dashboard.view')

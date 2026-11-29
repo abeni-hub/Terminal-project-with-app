@@ -13,6 +13,7 @@ import { Badge } from '@/components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Button } from '@/components/ui/button';
 import { LoadingSkeleton, ErrorState } from '@/src/components/states';
+import { BureauAnalyticsDashboard } from '@/src/components/BureauAnalyticsDashboard';
 import {
   Bus, Send, Route as RouteIcon, Building2, UserCog, AlertTriangle,
   Smartphone, RefreshCw, TrendingUp, Clock, Activity, CalendarDays, DollarSign,
@@ -36,10 +37,33 @@ export default function DashboardPage() {
 }
 
 function AdminDashboard() {
+  const [viewMode, setViewMode] = useState<'bi' | 'classic'>('bi');
   const { data, isLoading, isError, refetch } = useQuery<import('@/src/types/dashboard').DashboardData>({
     queryKey: ['dashboard'],
     queryFn: api.dashboard.get,
   });
+
+  if (viewMode === 'bi') {
+    const legacyFeedSection = data ? (
+      <div className="grid gap-4 lg:grid-cols-2">
+        <RecentDispatchesTable />
+        <RecentViolationsTable data={data.recentViolations} />
+        <RecentAuditLogsTable data={data.recentAuditLogs} />
+        <RecentOverridesTable data={data.recentOverrides} />
+      </div>
+    ) : undefined;
+
+    return (
+      <div className="space-y-4">
+        <BureauAnalyticsDashboard legacyFeedSection={legacyFeedSection} />
+        <div className="flex justify-end">
+          <Button variant="ghost" size="sm" className="text-xs text-muted-foreground" onClick={() => setViewMode('classic')}>
+            Switch to Classic Operational View
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   if (isLoading) {
     return (
@@ -76,7 +100,15 @@ function AdminDashboard() {
 
   return (
     <div className="space-y-6">
-      <PageHeader title="Dashboard" description="Real-time operational overview of the Addis Ababa transport network" />
+      <PageHeader
+        title="Dashboard"
+        description="Real-time operational overview of the Addis Ababa transport network"
+        actions={
+          <Button size="sm" onClick={() => setViewMode('bi')} className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white">
+            Open PowerBI Bureau Analytics
+          </Button>
+        }
+      />
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         {cards.map((card) => (

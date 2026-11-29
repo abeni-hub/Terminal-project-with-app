@@ -72,3 +72,89 @@ export interface DispatcherDashboardData {
   recentDispatchHistory: DispatchRecord[];
   dispatchRevenue: DispatchRevenue;
 }
+
+export interface TerminalBreakdownItem {
+  terminalId: string;
+  terminalName: string;
+  code: string;
+  status: string;
+  capacity: number;
+  profitToday: number;
+  profitWeek: number;
+  profitPeriod: number;
+  dispatchRevenue: number;
+  penaltyRevenue: number;
+  paidRevenue: number;
+  collectionRatePct: number;
+  dispatchesToday: number;
+  dispatchesWeek: number;
+  dispatchesPeriod: number;
+  currentWaiting: number;
+  utilizationPct: number;
+  violationsCount: number;
+  complianceRatePct: number;
+  shareOfProfitPct: number;
+}
+
+export interface BureauAnalyticsData {
+  filters: {
+    terminalId: string;
+    terminalName: string;
+    period: 'today' | 'weekly' | 'monthly' | 'quarterly' | 'custom';
+    startDate: string;
+    endDate: string;
+    vehicleType: string;
+    paymentStatus: string;
+    terminals: Array<{ id: string; name: string; code: string; capacity: number; status: string }>;
+  };
+  summary: {
+    totalProfit: number;
+    dispatchRevenue: number;
+    paidRevenue: number;
+    pendingRevenue: number;
+    penaltyRevenue: number;
+    collectionRatePct: number;
+    totalDispatches: number;
+    avgFeePerDispatch: number;
+    activeQueueCount: number;
+    totalCapacity: number;
+    utilizationPct: number;
+    violationsCount: number;
+    openViolationsCount: number;
+    complianceRatePct: number;
+    alprEventsCount: number;
+    alprAcceptanceRate: number;
+    avgTurnaroundMinutes: number;
+    growthVsPreviousPct: number;
+  };
+  timeSeries: Array<{
+    label: string;
+    dispatchRevenue: number;
+    penaltyRevenue: number;
+    totalProfit: number;
+    dispatches: number;
+    checkIns: number;
+    violations: number;
+  }>;
+  terminalBreakdown: TerminalBreakdownItem[];
+  routePerformance: Array<{
+    route: string;
+    origin: string;
+    destination: string;
+    dispatches: number;
+    revenue: number;
+    avgFee: number;
+    sharePct: number;
+  }>;
+  vehicleTypeBreakdown: Array<{ type: string; dispatches: number; revenue: number }>;
+  paymentStatusBreakdown: Array<{ status: string; amount: number; count: number }>;
+  dispatcherLeaderboard: Array<{
+    dispatcherId: string;
+    dispatcherName: string;
+    terminalName: string;
+    dispatches: number;
+    revenue: number;
+  }>;
+  peakHours: Array<{ hour: string; dispatches: number; checkIns: number }>;
+  violationsByType: Array<{ type: string; count: number; penaltyAmount: number }>;
+}
