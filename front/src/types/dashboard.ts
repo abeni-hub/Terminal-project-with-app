@@ -78,7 +78,10 @@ export interface TerminalBreakdownItem {
   terminalName: string;
   code: string;
   status: string;
+  operationalState?: 'Normal' | 'Watch';
   capacity: number;
+  assignedVehicles?: number;
+  presentVehicles?: number;
   profitToday: number;
   profitWeek: number;
   profitPeriod: number;
@@ -90,10 +93,50 @@ export interface TerminalBreakdownItem {
   dispatchesWeek: number;
   dispatchesPeriod: number;
   currentWaiting: number;
+  loadingCount?: number;
+  avgWaitMinutes?: number;
   utilizationPct: number;
   violationsCount: number;
   complianceRatePct: number;
   shareOfProfitPct: number;
+}
+
+export interface BureauRecentViolationItem {
+  id: string;
+  reportedAt: string;
+  time: string;
+  terminalId: string;
+  terminalName: string;
+  plateNumber: string;
+  type: string;
+  severity: string;
+  status: string;
+  penaltyAmount: number;
+  serviceAllowed: boolean;
+  description: string;
+}
+
+export interface BureauCameraFeedItem {
+  id: string;
+  name: string;
+  code: string;
+  terminalId: string;
+  terminalName: string;
+  gateName: string;
+  cameraType: 'ENTRY' | 'EXIT' | 'SURVEILLANCE';
+  sourceType: string;
+  status: 'ACTIVE' | 'INACTIVE' | 'MAINTENANCE' | 'OFFLINE';
+  lastHeartbeat: string | null;
+}
+
+export interface BureauActivityItem {
+  id: string;
+  timestamp: string;
+  time: string;
+  title: string;
+  detail: string;
+  category: 'ENTRY' | 'DISPATCH' | 'VIOLATION' | 'PAYMENT';
+  plateNumber?: string;
 }
 
 export interface BureauAnalyticsData {
@@ -115,6 +158,10 @@ export interface BureauAnalyticsData {
     penaltyRevenue: number;
     collectionRatePct: number;
     totalDispatches: number;
+    todayDispatchesCount?: number;
+    todayExitRevenue?: number;
+    assignedTaxisCount?: number;
+    presentTaxisCount?: number;
     avgFeePerDispatch: number;
     activeQueueCount: number;
     totalCapacity: number;
@@ -126,6 +173,11 @@ export interface BureauAnalyticsData {
     alprAcceptanceRate: number;
     avgTurnaroundMinutes: number;
     growthVsPreviousPct: number;
+    camerasTotal?: number;
+    camerasOnline?: number;
+    camerasOffline?: number;
+    pendingPaymentsCount?: number;
+    alertsCount?: number;
   };
   timeSeries: Array<{
     label: string;
@@ -157,6 +209,9 @@ export interface BureauAnalyticsData {
   }>;
   peakHours: Array<{ hour: string; dispatches: number; checkIns: number }>;
   violationsByType: Array<{ type: string; count: number; penaltyAmount: number }>;
+  recentViolations?: BureauRecentViolationItem[];
+  cameras?: BureauCameraFeedItem[];
+  recentActivity?: BureauActivityItem[];
 }
 
 export interface TvTerminalStatus {

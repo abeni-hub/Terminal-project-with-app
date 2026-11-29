@@ -1,9 +1,16 @@
 'use client';
 
 import { useState, useEffect, useMemo } from 'react';
+import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/src/services/api';
-import type { BureauAnalyticsData, TerminalBreakdownItem } from '@/src/types/dashboard';
+import type {
+  BureauAnalyticsData,
+  BureauActivityItem,
+  BureauCameraFeedItem,
+  BureauRecentViolationItem,
+  TerminalBreakdownItem,
+} from '@/src/types/dashboard';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -12,17 +19,18 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { LoadingSkeleton, ErrorState } from '@/src/components/states';
+import { VehicleHistoryModal } from '@/src/features/vehicles/components/VehicleHistoryModal';
 import {
   Building2, TrendingUp, TrendingDown, DollarSign, Bus, Route as RouteIcon,
   AlertTriangle, Clock, CheckCircle2, SlidersHorizontal, Plus, Trash2,
-  ArrowUp, ArrowDown, Maximize2, Minimize2, Download, RefreshCw,
+  ArrowUp, ArrowDown, ArrowRight, Maximize2, Minimize2, Download, RefreshCw,
   BarChart3, LineChart as LineChartIcon, PieChart as PieChartIcon,
   Table as TableIcon, RotateCcw, Target, Users, ShieldCheck, Filter, X,
-  Eye, EyeOff, Sparkles, Activity
+  Eye, EyeOff, Sparkles, Activity, Bell, Camera, ListOrdered, ShieldAlert,
 } from 'lucide-react';
 import {
   AreaChart, Area, BarChart, Bar, LineChart, Line, PieChart, Pie, Cell,
-  XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend
+  XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend,
 } from 'recharts';
 
 const BI_COLORS = ['#10b981', '#0ea5e9', '#f59e0b', '#ef4444', '#8b5cf6', '#14b8a6'];
@@ -33,16 +41,21 @@ type RoutePerfItem = BureauAnalyticsData['routePerformance'][number];
 type DispatcherPerfItem = BureauAnalyticsData['dispatcherLeaderboard'][number];
 type ViolationMixItem = BureauAnalyticsData['violationsByType'][number];
 type VehicleMixItem = BureauAnalyticsData['vehicleTypeBreakdown'][number];
+
 type WidgetId =
   | 'kpi_summary'
   | 'custom_kpis'
+  | 'terminal_overview'
+  | 'arrivals_dispatch'
+  | 'compliance_violations_payments'
+  | 'queue_and_cameras'
+  | 'violations_and_activity'
   | 'profit_trend'
   | 'terminal_leaderboard'
   | 'route_performance'
   | 'peak_hours'
   | 'fleet_payment'
-  | 'dispatcher_leaderboard'
-  | 'violations_mix';
+  | 'dispatcher_leaderboard';
 
 interface WidgetConfig {
   id: WidgetId;
@@ -78,15 +91,19 @@ interface CustomKpiCard {
 }
 
 const DEFAULT_WIDGETS: WidgetConfig[] = [
-  { id: 'kpi_summary', title: 'Bureau Executive KPIs', description: 'Profit, collection, dispatches, turnaround & compliance', visible: true, span: 'full', chartType: 'table', allowedTypes: ['table'] },
-  { id: 'custom_kpis', title: 'Custom PowerBI KPI Pins', description: 'User-defined terminal targets & progress cards', visible: true, span: 'full', chartType: 'table', allowedTypes: ['table'] },
+  { id: 'kpi_summary', title: 'Executive KPI Strip', description: 'Assigned taxis, presence, waiting queue, dispatches, violations & exit revenue', visible: true, span: 'full', chartType: 'table', allowedTypes: ['table'] },
+  { id: 'custom_kpis', title: 'Custom PowerBI KPI Pins', description: 'User-defined terminal targets & daily/weekly profit pins', visible: true, span: 'full', chartType: 'table', allowedTypes: ['table'] },
+  { id: 'terminal_overview', title: 'Terminal Overview', description: 'Assigned, present, compliance, queue, dispatches & Watch/Normal state', visible: true, span: 'half', chartType: 'table', allowedTypes: ['table', 'bar'] },
+  { id: 'arrivals_dispatch', title: 'Real-Time Arrivals & Dispatch', description: 'Check-ins vs departures over selected window', visible: true, span: 'half', chartType: 'bar', allowedTypes: ['bar', 'area', 'line'] },
+  { id: 'compliance_violations_payments', title: 'Compliance Ring, Violation Summary & Exit Payments', description: 'Quarterly assignment compliance target (>=90%), violations summary & exit fees', visible: true, span: 'full', chartType: 'table', allowedTypes: ['table'] },
+  { id: 'queue_and_cameras', title: 'Queue & Dispatch by Terminal + Entrance/Exit Cameras', description: 'Live bay load, wait time & entrance/exit ALPR camera status', visible: true, span: 'full', chartType: 'table', allowedTypes: ['table'] },
+  { id: 'violations_and_activity', title: 'Recent Violations & Live Activity Feed', description: 'Latest compliance events (Service Allowed) & chronological terminal stream', visible: true, span: 'full', chartType: 'table', allowedTypes: ['table'] },
+  { id: 'terminal_leaderboard', title: 'Terminal Profit Matrix (Daily & Weekly)', description: 'Daily vs weekly profit comparison (click any terminal to cross-filter)', visible: true, span: 'half', chartType: 'bar', allowedTypes: ['bar', 'table'] },
   { id: 'profit_trend', title: 'Profit & Revenue Trend', description: 'Dispatch fee profit vs violation penalty fines over time', visible: true, span: 'half', chartType: 'area', allowedTypes: ['area', 'bar', 'line'] },
-  { id: 'terminal_leaderboard', title: 'Terminal Progress & Profit Matrix', description: 'Daily & weekly profit by terminal (click any terminal to cross-filter)', visible: true, span: 'half', chartType: 'bar', allowedTypes: ['bar', 'table'] },
-  { id: 'route_performance', title: 'Route Corridor Profitability', description: 'Top origin-destination routes ranked by revenue & trips', visible: true, span: 'half', chartType: 'bar', allowedTypes: ['bar', 'table'] },
-  { id: 'peak_hours', title: 'Peak Hours Operational Load', description: '24-hour check-ins vs dispatches profile', visible: true, span: 'half', chartType: 'area', allowedTypes: ['area', 'bar', 'line'] },
-  { id: 'fleet_payment', title: 'Fleet Type & Payment Collection Mix', description: 'Revenue split by vehicle type and payment status', visible: true, span: 'half', chartType: 'pie', allowedTypes: ['pie', 'bar'] },
-  { id: 'dispatcher_leaderboard', title: 'Top Dispatchers & Revenue Collectors', description: 'Dispatcher output and fees collected in selected window', visible: true, span: 'half', chartType: 'table', allowedTypes: ['table', 'bar'] },
-  { id: 'violations_mix', title: 'Violations & Penalty Revenue Breakdown', description: 'Compliance incidents & fine recovery by category', visible: false, span: 'half', chartType: 'bar', allowedTypes: ['bar', 'table'] },
+  { id: 'route_performance', title: 'Route Corridor Profitability', description: 'Top origin-destination routes ranked by revenue & trips', visible: false, span: 'half', chartType: 'bar', allowedTypes: ['bar', 'table'] },
+  { id: 'peak_hours', title: 'Peak Hours Operational Load', description: '24-hour check-ins vs dispatches profile', visible: false, span: 'half', chartType: 'area', allowedTypes: ['area', 'bar', 'line'] },
+  { id: 'fleet_payment', title: 'Fleet Type & Payment Collection Mix', description: 'Revenue split by vehicle type and payment status', visible: false, span: 'half', chartType: 'pie', allowedTypes: ['pie', 'bar'] },
+  { id: 'dispatcher_leaderboard', title: 'Top Dispatchers & Revenue Collectors', description: 'Dispatcher output and fees collected in selected window', visible: false, span: 'half', chartType: 'table', allowedTypes: ['table', 'bar'] },
 ];
 
 const METRIC_LABELS: Record<CustomMetricKey, { label: string; unit: string }> = {
@@ -104,7 +121,7 @@ const METRIC_LABELS: Record<CustomMetricKey, { label: string; unit: string }> = 
   currentWaiting: { label: 'Live Vehicles Waiting', unit: 'Vehicles' },
 };
 
-const STORAGE_WIDGETS_KEY = 'aato_bureau_bi_widgets_v1';
+const STORAGE_WIDGETS_KEY = 'aato_bureau_bi_widgets_v2';
 const STORAGE_KPIS_KEY = 'aato_bureau_bi_custom_kpis_v1';
 
 const fmtMoney = (n: number) =>
@@ -115,9 +132,9 @@ export function BureauAnalyticsDashboard({
 }: {
   legacyFeedSection?: React.ReactNode;
 }) {
-  // PowerBI Slicer State
+  // Executive Slicer State
   const [terminalId, setTerminalId] = useState<string>('ALL');
-  const [period, setPeriod] = useState<'today' | 'weekly' | 'monthly' | 'quarterly' | 'custom'>('weekly');
+  const [period, setPeriod] = useState<'today' | 'weekly' | 'monthly' | 'quarterly' | 'custom'>('today');
   const [startDate, setStartDate] = useState<string>(() => {
     const d = new Date();
     d.setDate(d.getDate() - 7);
@@ -128,13 +145,17 @@ export function BureauAnalyticsDashboard({
   const [paymentStatus, setPaymentStatus] = useState<string>('ALL');
   const [autoRefresh, setAutoRefresh] = useState<boolean>(true);
   const [showOpsFeeds, setShowOpsFeeds] = useState<boolean>(false);
+  const [clockText, setClockText] = useState<string>('');
 
-  // PowerBI Layout & Custom KPI Builder State
+  // Layout & Modal State
   const [widgets, setWidgets] = useState<WidgetConfig[]>(DEFAULT_WIDGETS);
   const [customKpis, setCustomKpis] = useState<CustomKpiCard[]>([]);
   const [editMode, setEditMode] = useState<boolean>(false);
   const [customizeOpen, setCustomizeOpen] = useState<boolean>(false);
   const [kpiModalOpen, setKpiModalOpen] = useState<boolean>(false);
+  const [alertsOpen, setAlertsOpen] = useState<boolean>(false);
+  const [detailTerminal, setDetailTerminal] = useState<TerminalBreakdownItem | null>(null);
+  const [selectedPlate, setSelectedPlate] = useState<string | null>(null);
 
   // New Custom KPI Form State
   const [newKpiTitle, setNewKpiTitle] = useState('');
@@ -142,18 +163,24 @@ export function BureauAnalyticsDashboard({
   const [newKpiMetric, setNewKpiMetric] = useState<CustomMetricKey>('profitToday');
   const [newKpiTarget, setNewKpiTarget] = useState('10000');
 
+  // Live Clock Tick
+  useEffect(() => {
+    const tick = () => setClockText(new Date().toLocaleTimeString('en-US', { hour12: true, hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
   // Hydrate saved PowerBI layout & custom KPI pins
   useEffect(() => {
     try {
       const savedWidgets = localStorage.getItem(STORAGE_WIDGETS_KEY);
       if (savedWidgets) {
         const parsed: WidgetConfig[] = JSON.parse(savedWidgets);
-        // Merge with DEFAULT_WIDGETS so any newly added widgets remain discoverable
-        const byId = new Map(parsed.map((w) => [w.id, w]));
+        const byId = new Map(parsed.map((w: WidgetConfig) => [w.id, w]));
         const merged = DEFAULT_WIDGETS.map((dw) => (byId.has(dw.id) ? { ...dw, ...byId.get(dw.id)! } : dw));
-        // Preserve saved order for known widgets
         const ordered = parsed
-          .map((pw) => merged.find((m) => m.id === pw.id))
+          .map((pw: WidgetConfig) => merged.find((m) => m.id === pw.id))
           .filter(Boolean) as WidgetConfig[];
         for (const m of merged) {
           if (!ordered.some((o) => o.id === m.id)) ordered.push(m);
@@ -206,19 +233,19 @@ export function BureauAnalyticsDashboard({
 
   // Widget Layout Mutators
   const toggleWidgetVisibility = (id: WidgetId) => {
-    persistWidgets(widgets.map((w) => (w.id === id ? { ...w, visible: !w.visible } : w)));
+    persistWidgets(widgets.map((w: WidgetConfig) => (w.id === id ? { ...w, visible: !w.visible } : w)));
   };
 
   const changeWidgetChartType = (id: WidgetId, chartType: ChartVariant) => {
-    persistWidgets(widgets.map((w) => (w.id === id ? { ...w, chartType } : w)));
+    persistWidgets(widgets.map((w: WidgetConfig) => (w.id === id ? { ...w, chartType } : w)));
   };
 
   const toggleWidgetSpan = (id: WidgetId) => {
-    persistWidgets(widgets.map((w) => (w.id === id ? { ...w, span: w.span === 'full' ? 'half' : 'full' } : w)));
+    persistWidgets(widgets.map((w: WidgetConfig) => (w.id === id ? { ...w, span: w.span === 'full' ? 'half' : 'full' } : w)));
   };
 
   const moveWidget = (id: WidgetId, dir: -1 | 1) => {
-    const idx = widgets.findIndex((w) => w.id === id);
+    const idx = widgets.findIndex((w: WidgetConfig) => w.id === id);
     if (idx < 0) return;
     const target = idx + dir;
     if (target < 0 || target >= widgets.length) return;
@@ -228,13 +255,11 @@ export function BureauAnalyticsDashboard({
     persistWidgets(copy);
   };
 
-  const resetLayout = () => {
-    persistWidgets(DEFAULT_WIDGETS);
-  };
+  const resetLayout = () => persistWidgets(DEFAULT_WIDGETS);
 
   const resetSlicers = () => {
     setTerminalId('ALL');
-    setPeriod('weekly');
+    setPeriod('today');
     setVehicleType('ALL');
     setPaymentStatus('ALL');
   };
@@ -276,20 +301,19 @@ export function BureauAnalyticsDashboard({
   };
 
   const removeCustomKpi = (id: string) => {
-    persistKpis(customKpis.filter((k) => k.id !== id));
+    persistKpis(customKpis.filter((k: CustomKpiCard) => k.id !== id));
   };
 
-  // Compute live value for any Custom KPI Card
   const computeCustomKpiValue = (card: CustomKpiCard): { value: number; subtitle: string } => {
     if (!data) return { value: 0, subtitle: '' };
 
     const resolveFromItems = (items: TerminalBreakdownItem[], metric: CustomMetricKey): number => {
       if (items.length === 0) return 0;
       if (metric === 'collectionRatePct' || metric === 'complianceRatePct' || metric === 'utilizationPct') {
-        const avg = items.reduce((s, i) => s + (i[metric] || 0), 0) / items.length;
+        const avg = items.reduce((s: number, i: TerminalBreakdownItem) => s + (i[metric] || 0), 0) / items.length;
         return Number(avg.toFixed(1));
       }
-      return Number(items.reduce((s, i) => s + (i[metric] || 0), 0).toFixed(2));
+      return Number(items.reduce((s: number, i: TerminalBreakdownItem) => s + (i[metric] || 0), 0).toFixed(2));
     };
 
     if (card.terminalId === 'ALL') {
@@ -298,6 +322,7 @@ export function BureauAnalyticsDashboard({
         subtitle: 'Bureau-Wide (All Terminals)',
       };
     }
+
     if (card.terminalId === 'SELECTED') {
       if (terminalId === 'ALL') {
         return {
@@ -319,32 +344,29 @@ export function BureauAnalyticsDashboard({
     };
   };
 
-  // Export CSV report
   const handleExportCsv = () => {
     if (!data) return;
     const headers = [
-      'Terminal Name', 'Code', 'Status', 'Profit Today (ETB)', 'Profit Weekly (ETB)',
-      'Profit Period (ETB)', 'Dispatch Revenue (ETB)', 'Penalty Fines (ETB)',
-      'Collection Rate %', 'Dispatches Today', 'Dispatches Week', 'Dispatches Period',
-      'Live Queue', 'Utilization %', 'Violations', 'Compliance %', 'Profit Share %',
+      'Terminal Name', 'Code', 'State', 'Assigned', 'Present', 'Compliance %',
+      'Queue', 'Dispatches Period', 'Violations', 'Profit Today (ETB)',
+      'Profit Weekly (ETB)', 'Profit Period (ETB)', 'Collection Rate %', 'Avg Wait Min',
     ];
     const rows = data.terminalBreakdown.map((t: TerminalBreakdownItem) => [
-      `"${t.terminalName}"`, t.code, t.status, t.profitToday, t.profitWeek,
-      t.profitPeriod, t.dispatchRevenue, t.penaltyRevenue, t.collectionRatePct,
-      t.dispatchesToday, t.dispatchesWeek, t.dispatchesPeriod, t.currentWaiting,
-      t.utilizationPct, t.violationsCount, t.complianceRatePct, t.shareOfProfitPct,
+      `"${t.terminalName}"`, t.code, t.operationalState || 'Normal',
+      t.assignedVehicles ?? 0, t.presentVehicles ?? 0, t.complianceRatePct,
+      t.currentWaiting, t.dispatchesPeriod, t.violationsCount,
+      t.profitToday, t.profitWeek, t.profitPeriod, t.collectionRatePct, t.avgWaitMinutes ?? 0,
     ]);
     const csvContent = [headers.join(','), ...rows.map((r: (string | number)[]) => r.join(','))].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `transport_bureau_analytics_${period}_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `taxi_terminal_dashboard_${period}_${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
-  // Chart Type Toggle helper UI
   const renderChartSwitcher = (w: WidgetConfig) => {
     if (w.allowedTypes.length <= 1) return null;
     const iconFor = (t: ChartVariant) => {
@@ -356,7 +378,7 @@ export function BureauAnalyticsDashboard({
     };
     return (
       <div className="flex items-center rounded-md border border-border bg-muted/50 p-0.5">
-        {w.allowedTypes.map((t) => (
+        {w.allowedTypes.map((t: ChartVariant) => (
           <button
             key={t}
             type="button"
@@ -375,7 +397,6 @@ export function BureauAnalyticsDashboard({
     );
   };
 
-  // Layout controls shown when Edit Mode is active
   const renderEditControls = (w: WidgetConfig, idx: number) => {
     if (!editMode) return null;
     return (
@@ -404,8 +425,8 @@ export function BureauAnalyticsDashboard({
   if (isLoading && !data) {
     return (
       <div className="space-y-6">
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {Array.from({ length: 8 }).map((_, i) => (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-6">
+          {Array.from({ length: 6 }).map((_: unknown, i: number) => (
             <LoadingSkeleton key={i} rows={1} />
           ))}
         </div>
@@ -414,73 +435,136 @@ export function BureauAnalyticsDashboard({
   }
 
   if (isError || !data) {
-    return <ErrorState message="Failed to load Transport Bureau Analytics." onRetry={refetch} />;
+    return <ErrorState message="Failed to load Taxi Terminal Dashboard." onRetry={refetch} />;
   }
 
-  const visibleWidgets = widgets.filter((w) => w.visible);
+  const visibleWidgets = widgets.filter((w: WidgetConfig) => w.visible);
+  const s = data.summary;
+  const alertsTotal = s.alertsCount ?? s.openViolationsCount + (s.camerasOffline || 0);
+  const recentViolations = data.recentViolations || [];
+  const cameras = data.cameras || [];
+  const recentActivity = data.recentActivity || [];
+
+  const renderStatePill = (state?: string) => {
+    const isNormal = state !== 'Watch';
+    return (
+      <Badge
+        variant="outline"
+        className={`text-[10px] font-semibold ${
+          isNormal
+            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+            : 'border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400'
+        }`}
+      >
+        ● {isNormal ? 'Normal' : 'Watch'}
+      </Badge>
+    );
+  };
 
   return (
     <div className="space-y-5">
-      {/* Top Executive Header + PowerBI Controls */}
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-bold tracking-tight">Transport Bureau Intelligence</h1>
-            <Badge className="bg-emerald-500/15 text-emerald-700 border-emerald-200 font-semibold">
-              <Activity className="mr-1 h-3 w-3 animate-pulse" />
-              {data.filters.terminalName}
-            </Badge>
-            <Badge variant="outline" className="font-mono text-xs uppercase">
-              {period === 'today' ? 'Daily (Today)' : period}
-            </Badge>
+      {/* Executive Command Header (City Transport Authority Bar) */}
+      <div className="rounded-xl border border-slate-800/80 bg-gradient-to-r from-[#071321] via-[#0d2038] to-[#102744] text-slate-100 p-4 shadow-lg">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="h-9 w-9 rounded-lg bg-sky-500/15 border border-sky-400/30 flex items-center justify-center text-amber-400">
+                <Bus className="h-5 w-5" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="text-xl font-bold tracking-tight text-white">Taxi Terminal Dashboard</h1>
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 px-2.5 py-0.5 text-[11px] font-bold text-emerald-400">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                    LIVE
+                  </span>
+                  <Badge variant="outline" className="border-sky-400/30 text-sky-300 font-mono text-[11px]">
+                    {data.filters.terminalName}
+                  </Badge>
+                </div>
+                <p className="text-xs text-slate-300/80 mt-0.5">
+                  City Transport Authority · Live Terminal Oversight · {clockText || '--:--:--'}
+                </p>
+              </div>
+            </div>
           </div>
-          <p className="text-sm text-muted-foreground mt-0.5">
-            Dynamic PowerBI-style terminal profitability, dispatch velocity, compliance & corridor analytics.
-          </p>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setAlertsOpen(true)}
+              className="text-xs bg-[#10243b] border-slate-700 text-slate-100 hover:bg-[#18375a]"
+            >
+              <Bell className="mr-1.5 h-3.5 w-3.5 text-amber-400" />
+              Alerts
+              <span className={`ml-1.5 px-1.5 py-0.2 rounded text-[10px] font-bold ${alertsTotal > 0 ? 'bg-rose-500/20 text-rose-300' : 'bg-emerald-500/20 text-emerald-300'}`}>
+                {alertsTotal}
+              </span>
+            </Button>
+
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setAutoRefresh((v: boolean) => !v)}
+              className={`text-xs ${autoRefresh ? 'bg-emerald-600/20 border-emerald-500/40 text-emerald-300 hover:bg-emerald-600/30' : 'bg-[#10243b] border-slate-700 text-slate-300'}`}
+            >
+              <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${isFetching ? 'animate-spin' : ''}`} />
+              {autoRefresh ? 'Live 15s' : 'Paused'}
+            </Button>
+
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setEditMode((v: boolean) => !v)}
+              className={`text-xs bg-[#10243b] border-slate-700 text-slate-100 hover:bg-[#18375a] ${editMode ? 'border-sky-400 text-sky-300' : ''}`}
+            >
+              <SlidersHorizontal className="mr-1.5 h-3.5 w-3.5" />
+              {editMode ? 'Done Editing' : 'Edit Layout'}
+            </Button>
+
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setCustomizeOpen(true)}
+              className="text-xs bg-[#10243b] border-slate-700 text-slate-100 hover:bg-[#18375a]"
+            >
+              <Sparkles className="mr-1.5 h-3.5 w-3.5 text-amber-400" />
+              Visuals ({visibleWidgets.length}/{widgets.length})
+            </Button>
+
+            <Button
+              size="sm"
+              onClick={() => setKpiModalOpen(true)}
+              className="text-xs bg-emerald-600 hover:bg-emerald-500 text-white"
+            >
+              <Plus className="mr-1.5 h-3.5 w-3.5" />
+              Add KPI Card
+            </Button>
+
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleExportCsv}
+              className="text-xs bg-[#10243b] border-slate-700 text-slate-100 hover:bg-[#18375a]"
+            >
+              <Download className="mr-1.5 h-3.5 w-3.5" />
+              CSV
+            </Button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant={autoRefresh ? 'default' : 'outline'}
-            size="sm"
-            onClick={() => setAutoRefresh((v) => !v)}
-            className="text-xs"
-          >
-            <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${isFetching ? 'animate-spin' : ''}`} />
-            Live: {autoRefresh ? '15s' : 'Off'}
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => setEditMode((v) => !v)} className={`text-xs ${editMode ? 'border-primary text-primary bg-primary/5' : ''}`}>
-            <SlidersHorizontal className="mr-1.5 h-3.5 w-3.5" />
-            {editMode ? 'Done Editing' : 'Edit Layout'}
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => setCustomizeOpen(true)} className="text-xs">
-            <Sparkles className="mr-1.5 h-3.5 w-3.5 text-amber-500" />
-            Visuals ({visibleWidgets.length}/{widgets.length})
-          </Button>
-          <Button variant="default" size="sm" onClick={() => setKpiModalOpen(true)} className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white">
-            <Plus className="mr-1.5 h-3.5 w-3.5" />
-            Add KPI Card
-          </Button>
-          <Button variant="outline" size="sm" onClick={handleExportCsv} className="text-xs">
-            <Download className="mr-1.5 h-3.5 w-3.5" />
-            Export CSV
-          </Button>
-        </div>
-      </div>
-
-      {/* PowerBI Dynamic Slicer Ribbon */}
-      <Card className="border-primary/20 bg-card/80 backdrop-blur-sm">
-        <CardContent className="p-3.5 space-y-3">
-          <div className="flex flex-wrap items-center gap-3">
-            {/* Terminal Slicer */}
-            <div className="flex items-center gap-1.5 min-w-[210px]">
-              <Building2 className="h-4 w-4 text-primary shrink-0" />
+        {/* Slicers & Quick Focus Row */}
+        <div className="mt-3 pt-3 border-t border-slate-700/70 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center gap-1.5 min-w-[200px]">
+              <Building2 className="h-4 w-4 text-sky-400 shrink-0" />
               <Select value={terminalId} onValueChange={setTerminalId}>
-                <SelectTrigger className="h-8 text-xs">
-                  <SelectValue placeholder="Select Terminal" />
+                <SelectTrigger className="h-8 text-xs bg-[#10243b] border-slate-700 text-slate-100">
+                  <SelectValue placeholder="All Terminals" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="ALL">All Bureau Terminals ({data.filters.terminals.length})</SelectItem>
+                  <SelectItem value="ALL">All Terminals ({data.filters.terminals.length})</SelectItem>
                   {data.filters.terminals.map((t: TerminalOption) => (
                     <SelectItem key={t.id} value={t.id}>
                       {t.name} ({t.code})
@@ -490,14 +574,13 @@ export function BureauAnalyticsDashboard({
               </Select>
             </div>
 
-            {/* Period Slicer */}
-            <div className="flex items-center rounded-md border border-border bg-muted/50 p-0.5 text-xs">
+            <div className="flex items-center rounded-md border border-slate-700 bg-[#0b1b2e] p-0.5 text-xs">
               {(
                 [
-                  { id: 'today', label: 'Daily' },
-                  { id: 'weekly', label: 'Weekly' },
-                  { id: 'monthly', label: 'Monthly' },
-                  { id: 'quarterly', label: 'Quarterly' },
+                  { id: 'today', label: 'Today' },
+                  { id: 'weekly', label: 'Last 7 Days' },
+                  { id: 'monthly', label: 'Last 30 Days' },
+                  { id: 'quarterly', label: 'Current Quarter' },
                   { id: 'custom', label: 'Custom' },
                 ] as const
               ).map((p) => (
@@ -507,8 +590,8 @@ export function BureauAnalyticsDashboard({
                   onClick={() => setPeriod(p.id)}
                   className={`px-2.5 py-1 rounded font-medium transition-all ${
                     period === p.id
-                      ? 'bg-primary text-primary-foreground shadow-sm'
-                      : 'text-muted-foreground hover:text-foreground'
+                      ? 'bg-sky-600 text-white shadow-sm'
+                      : 'text-slate-300 hover:text-white'
                   }`}
                 >
                   {p.label}
@@ -518,16 +601,15 @@ export function BureauAnalyticsDashboard({
 
             {period === 'custom' && (
               <div className="flex items-center gap-1.5">
-                <Input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="h-8 w-36 text-xs" />
-                <span className="text-xs text-muted-foreground">to</span>
-                <Input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="h-8 w-36 text-xs" />
+                <Input type="date" value={startDate} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setStartDate(e.target.value)} className="h-8 w-36 text-xs bg-[#10243b] border-slate-700 text-slate-100" />
+                <span className="text-xs text-slate-400">to</span>
+                <Input type="date" value={endDate} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setEndDate(e.target.value)} className="h-8 w-36 text-xs bg-[#10243b] border-slate-700 text-slate-100" />
               </div>
             )}
 
-            {/* Vehicle Type Slicer */}
             <div className="w-36">
               <Select value={vehicleType} onValueChange={setVehicleType}>
-                <SelectTrigger className="h-8 text-xs">
+                <SelectTrigger className="h-8 text-xs bg-[#10243b] border-slate-700 text-slate-100">
                   <SelectValue placeholder="Vehicle Type" />
                 </SelectTrigger>
                 <SelectContent>
@@ -540,10 +622,9 @@ export function BureauAnalyticsDashboard({
               </Select>
             </div>
 
-            {/* Payment Status Slicer */}
             <div className="w-36">
               <Select value={paymentStatus} onValueChange={setPaymentStatus}>
-                <SelectTrigger className="h-8 text-xs">
+                <SelectTrigger className="h-8 text-xs bg-[#10243b] border-slate-700 text-slate-100">
                   <SelectValue placeholder="Payment Status" />
                 </SelectTrigger>
                 <SelectContent>
@@ -554,75 +635,84 @@ export function BureauAnalyticsDashboard({
               </Select>
             </div>
 
-            {(terminalId !== 'ALL' || period !== 'weekly' || vehicleType !== 'ALL' || paymentStatus !== 'ALL') && (
-              <Button variant="ghost" size="sm" onClick={resetSlicers} className="h-8 text-xs text-muted-foreground">
-                <RotateCcw className="mr-1 h-3.5 w-3.5" /> Reset Slicers
+            {(terminalId !== 'ALL' || period !== 'today' || vehicleType !== 'ALL' || paymentStatus !== 'ALL') && (
+              <Button variant="ghost" size="sm" onClick={resetSlicers} className="h-8 text-xs text-slate-300 hover:text-white hover:bg-slate-800">
+                <RotateCcw className="mr-1 h-3.5 w-3.5" /> Reset
               </Button>
             )}
           </div>
 
-          {/* Quick Terminal Cross-Filter Pills */}
-          {data.terminalBreakdown.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-border/60 text-xs">
-              <span className="text-[11px] font-medium text-muted-foreground flex items-center gap-1 mr-1">
-                <Filter className="h-3 w-3" /> Quick Focus:
-              </span>
-              <button
-                type="button"
-                onClick={() => setTerminalId('ALL')}
-                className={`px-2.5 py-0.5 rounded-full border text-[11px] font-medium transition-colors ${
-                  terminalId === 'ALL'
-                    ? 'bg-primary text-primary-foreground border-primary'
-                    : 'bg-muted/40 text-muted-foreground hover:text-foreground border-border'
-                }`}
-              >
-                All Terminals
-              </button>
-              {data.terminalBreakdown.map((t: TerminalBreakdownItem) => {
-                const active = terminalId === t.terminalId;
-                return (
-                  <button
-                    key={t.terminalId}
-                    type="button"
-                    onClick={() => setTerminalId(active ? 'ALL' : t.terminalId)}
-                    className={`px-2.5 py-0.5 rounded-full border text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
-                      active
-                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
-                        : 'bg-muted/40 text-foreground/80 hover:bg-muted border-border'
-                    }`}
-                  >
-                    <span>{t.terminalName}</span>
-                    <span className={`font-mono text-[10px] ${active ? 'text-emerald-100' : 'text-emerald-600 font-semibold'}`}>
-                      {fmtMoney(t.profitPeriod)} ETB
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </CardContent>
-      </Card>
+          <Button variant="ghost" size="sm" onClick={() => refetch()} className="h-8 text-xs text-sky-300 hover:text-white hover:bg-slate-800">
+            <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${isFetching ? 'animate-spin' : ''}`} /> Refresh
+          </Button>
+        </div>
 
-      {/* Selected Terminal Spotlight Banner (when focused on a specific terminal e.g. Megenagna) */}
+        {/* Quick Terminal Focus Pills */}
+        {data.terminalBreakdown.length > 0 && (
+          <div className="mt-2.5 pt-2.5 border-t border-slate-800 flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="text-[11px] font-medium text-slate-400 flex items-center gap-1 mr-1">
+              <Filter className="h-3 w-3" /> Quick Focus:
+            </span>
+            <button
+              type="button"
+              onClick={() => setTerminalId('ALL')}
+              className={`px-2.5 py-0.5 rounded-full border text-[11px] font-medium transition-colors ${
+                terminalId === 'ALL'
+                  ? 'bg-sky-600 text-white border-sky-500'
+                  : 'bg-[#10243b] text-slate-300 hover:text-white border-slate-700'
+              }`}
+            >
+              All Terminals
+            </button>
+            {data.terminalBreakdown.map((t: TerminalBreakdownItem) => {
+              const active = terminalId === t.terminalId;
+              return (
+                <button
+                  key={t.terminalId}
+                  type="button"
+                  onClick={() => setTerminalId(active ? 'ALL' : t.terminalId)}
+                  className={`px-2.5 py-0.5 rounded-full border text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
+                    active
+                      ? 'bg-emerald-600 text-white border-emerald-500 shadow-sm'
+                      : 'bg-[#10243b] text-slate-200 hover:bg-[#173352] border-slate-700'
+                  }`}
+                >
+                  <span>{t.terminalName}</span>
+                  <span className={`font-mono text-[10px] ${active ? 'text-emerald-100' : 'text-emerald-400 font-semibold'}`}>
+                    {fmtMoney(t.profitToday)} ETB
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Selected Terminal Spotlight Banner */}
       {activeTerminalObj && (
         <Card className="border-emerald-500/30 bg-emerald-500/5">
           <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div className="space-y-1">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <Building2 className="h-5 w-5 text-emerald-600" />
                 <span className="font-bold text-base">{activeTerminalObj.terminalName} Spotlight</span>
                 <Badge variant="outline" className="font-mono text-xs">{activeTerminalObj.code}</Badge>
+                {renderStatePill(activeTerminalObj.operationalState)}
                 <Badge className="bg-emerald-600 text-white text-[10px]">{activeTerminalObj.shareOfProfitPct}% of Bureau Profit</Badge>
               </div>
               <p className="text-xs text-muted-foreground">
-                Today Profit: <strong className="text-foreground">{fmtMoney(activeTerminalObj.profitToday)} ETB</strong> ({activeTerminalObj.dispatchesToday} trips) •
-                Weekly Profit: <strong className="text-foreground">{fmtMoney(activeTerminalObj.profitWeek)} ETB</strong> ({activeTerminalObj.dispatchesWeek} trips) •
+                Today Profit: <strong className="text-foreground">{fmtMoney(activeTerminalObj.profitToday)} ETB</strong> ({activeTerminalObj.dispatchesToday} trips) •{' '}
+                Weekly Profit: <strong className="text-foreground">{fmtMoney(activeTerminalObj.profitWeek)} ETB</strong> ({activeTerminalObj.dispatchesWeek} trips) •{' '}
+                Assigned/Present: <strong className="text-foreground">{activeTerminalObj.assignedVehicles ?? 0} / {activeTerminalObj.presentVehicles ?? 0}</strong> •{' '}
                 Waiting Queue: <strong className="text-foreground">{activeTerminalObj.currentWaiting}/{activeTerminalObj.capacity} bays ({activeTerminalObj.utilizationPct}%)</strong>
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
+              <Button size="sm" variant="outline" className="text-xs" onClick={() => setDetailTerminal(activeTerminalObj)}>
+                Terminal Summary
+              </Button>
               <Button size="sm" variant="outline" className="text-xs" onClick={() => handlePinTerminalKpi(activeTerminalObj)}>
-                <Target className="mr-1.5 h-3.5 w-3.5 text-emerald-600" /> Pin {activeTerminalObj.terminalName} KPI
+                <Target className="mr-1.5 h-3.5 w-3.5 text-emerald-600" /> Pin Weekly KPI
               </Button>
               <Button size="sm" variant="ghost" className="text-xs" onClick={() => setTerminalId('ALL')}>
                 <X className="mr-1 h-3.5 w-3.5" /> Clear Focus
@@ -632,14 +722,13 @@ export function BureauAnalyticsDashboard({
         </Card>
       )}
 
-      {/* Dynamic PowerBI Widget Grid */}
+      {/* Dynamic Refactored Dashboard Grid */}
       <div className="grid gap-4 lg:grid-cols-2">
-        {visibleWidgets.map((w, idx) => {
+        {visibleWidgets.map((w: WidgetConfig, idx: number) => {
           const spanClass = w.span === 'full' ? 'lg:col-span-2' : 'lg:col-span-1';
 
-          // 1. EXECUTIVE KPI SUMMARY
+          // 1. 6 EXECUTIVE KPI CARDS (Client Prototype Design + Live DB Data)
           if (w.id === 'kpi_summary') {
-            const s = data.summary;
             return (
               <div key={w.id} className={`${spanClass} space-y-2`}>
                 {editMode && (
@@ -649,89 +738,101 @@ export function BureauAnalyticsDashboard({
                   </div>
                 )}
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+                  <Card className="border-sky-500/25">
+                    <CardContent className="p-4">
+                      <div className="flex items-center justify-between text-xs text-muted-foreground">
+                        <span>Assigned Taxis</span>
+                        <Bus className="h-4 w-4 text-sky-500" />
+                      </div>
+                      <div className="text-2xl font-bold mt-1.5 text-sky-500">
+                        {fmtMoney(s.assignedTaxisCount ?? 0)}
+                      </div>
+                      <div className="mt-1 text-[11px] text-muted-foreground">
+                        Active route allocations
+                      </div>
+                    </CardContent>
+                  </Card>
+
                   <Card className="border-emerald-500/25">
                     <CardContent className="p-4">
                       <div className="flex items-center justify-between text-xs text-muted-foreground">
-                        <span>Total Profit</span>
-                        <DollarSign className="h-4 w-4 text-emerald-600" />
+                        <span>Taxis Present</span>
+                        <CheckCircle2 className="h-4 w-4 text-emerald-500" />
                       </div>
-                      <div className="text-xl font-bold mt-1 text-emerald-600">{fmtMoney(s.totalProfit)} ETB</div>
+                      <div className="text-2xl font-bold mt-1.5 text-emerald-500">
+                        {fmtMoney(s.presentTaxisCount ?? 0)}
+                      </div>
+                      <div className="mt-1 text-[11px] text-muted-foreground">
+                        Confirmed terminal presence
+                      </div>
+                    </CardContent>
+                  </Card>
+
+                  <Card className="border-amber-500/25">
+                    <CardContent className="p-4">
+                      <div className="flex items-center justify-between text-xs text-muted-foreground">
+                        <span>Queue Waiting</span>
+                        <Clock className="h-4 w-4 text-amber-500" />
+                      </div>
+                      <div className="text-2xl font-bold mt-1.5 text-amber-500">
+                        {s.activeQueueCount}
+                      </div>
+                      <div className="mt-1 text-[11px] text-muted-foreground">
+                        Waiting dispatch ({s.utilizationPct}% cap)
+                      </div>
+                    </CardContent>
+                  </Card>
+
+                  <Card className="border-sky-500/25">
+                    <CardContent className="p-4">
+                      <div className="flex items-center justify-between text-xs text-muted-foreground">
+                        <span>{period === 'today' ? 'Dispatched Today' : 'Period Dispatches'}</span>
+                        <Activity className="h-4 w-4 text-sky-500" />
+                      </div>
+                      <div className="text-2xl font-bold mt-1.5 text-sky-500">
+                        {fmtMoney(s.totalDispatches)}
+                      </div>
+                      <div className="mt-1 text-[11px] text-muted-foreground">
+                        Today: <strong>{s.todayDispatchesCount ?? s.totalDispatches}</strong> • Turnaround {s.avgTurnaroundMinutes}m
+                      </div>
+                    </CardContent>
+                  </Card>
+
+                  <Card className="border-rose-500/25">
+                    <CardContent className="p-4">
+                      <div className="flex items-center justify-between text-xs text-muted-foreground">
+                        <span>Violations ({period === 'today' ? 'Today' : 'Period'})</span>
+                        <AlertTriangle className="h-4 w-4 text-rose-500" />
+                      </div>
+                      <div className="text-2xl font-bold mt-1.5 text-rose-500">
+                        {s.violationsCount}
+                      </div>
+                      <div className="mt-1 text-[11px] text-muted-foreground">
+                        Service remains allowed
+                      </div>
+                    </CardContent>
+                  </Card>
+
+                  <Card className="border-emerald-500/25">
+                    <CardContent className="p-4">
+                      <div className="flex items-center justify-between text-xs text-muted-foreground">
+                        <span>{period === 'today' ? "Today's Revenue" : 'Total Profit'}</span>
+                        <DollarSign className="h-4 w-4 text-emerald-500" />
+                      </div>
+                      <div className="text-xl font-bold mt-1.5 text-emerald-500">
+                        {fmtMoney(s.totalProfit)} ETB
+                      </div>
                       <div className="flex items-center gap-1 mt-1 text-[11px]">
                         {s.growthVsPreviousPct >= 0 ? (
-                          <span className="text-emerald-600 flex items-center font-medium">
+                          <span className="text-emerald-500 flex items-center font-medium">
                             <TrendingUp className="h-3 w-3 mr-0.5" /> +{s.growthVsPreviousPct}%
                           </span>
                         ) : (
-                          <span className="text-rose-600 flex items-center font-medium">
+                          <span className="text-rose-500 flex items-center font-medium">
                             <TrendingDown className="h-3 w-3 mr-0.5" /> {s.growthVsPreviousPct}%
                           </span>
                         )}
-                        <span className="text-muted-foreground">vs prev period</span>
-                      </div>
-                    </CardContent>
-                  </Card>
-
-                  <Card>
-                    <CardContent className="p-4">
-                      <div className="flex items-center justify-between text-xs text-muted-foreground">
-                        <span>Dispatch Fees</span>
-                        <CheckCircle2 className="h-4 w-4 text-sky-500" />
-                      </div>
-                      <div className="text-xl font-bold mt-1">{fmtMoney(s.dispatchRevenue)} ETB</div>
-                      <div className="mt-1 text-[11px] text-muted-foreground">
-                        Paid: <strong className="text-emerald-600">{s.collectionRatePct}%</strong> ({fmtMoney(s.paidRevenue)} ETB)
-                      </div>
-                    </CardContent>
-                  </Card>
-
-                  <Card>
-                    <CardContent className="p-4">
-                      <div className="flex items-center justify-between text-xs text-muted-foreground">
-                        <span>Penalty Revenue</span>
-                        <AlertTriangle className="h-4 w-4 text-amber-500" />
-                      </div>
-                      <div className="text-xl font-bold mt-1">{fmtMoney(s.penaltyRevenue)} ETB</div>
-                      <div className="mt-1 text-[11px] text-muted-foreground">
-                        {s.violationsCount} violations ({s.openViolationsCount} open)
-                      </div>
-                    </CardContent>
-                  </Card>
-
-                  <Card>
-                    <CardContent className="p-4">
-                      <div className="flex items-center justify-between text-xs text-muted-foreground">
-                        <span>Dispatched Trips</span>
-                        <Bus className="h-4 w-4 text-primary" />
-                      </div>
-                      <div className="text-xl font-bold mt-1">{s.totalDispatches}</div>
-                      <div className="mt-1 text-[11px] text-muted-foreground">
-                        Avg Fee: <strong>{fmtMoney(s.avgFeePerDispatch)} ETB</strong>
-                      </div>
-                    </CardContent>
-                  </Card>
-
-                  <Card>
-                    <CardContent className="p-4">
-                      <div className="flex items-center justify-between text-xs text-muted-foreground">
-                        <span>Queue & Utilization</span>
-                        <Clock className="h-4 w-4 text-indigo-500" />
-                      </div>
-                      <div className="text-xl font-bold mt-1">{s.utilizationPct}% <span className="text-xs font-normal text-muted-foreground">({s.activeQueueCount}/{s.totalCapacity})</span></div>
-                      <div className="mt-1 text-[11px] text-muted-foreground">
-                        Turnaround: <strong>{s.avgTurnaroundMinutes} min</strong>
-                      </div>
-                    </CardContent>
-                  </Card>
-
-                  <Card>
-                    <CardContent className="p-4">
-                      <div className="flex items-center justify-between text-xs text-muted-foreground">
-                        <span>Compliance & ALPR</span>
-                        <ShieldCheck className="h-4 w-4 text-emerald-500" />
-                      </div>
-                      <div className="text-xl font-bold mt-1 text-emerald-600">{s.complianceRatePct}%</div>
-                      <div className="mt-1 text-[11px] text-muted-foreground">
-                        ALPR scans: <strong>{s.alprEventsCount}</strong> ({s.alprAcceptanceRate}% ok)
+                        <span className="text-muted-foreground">Paid {s.collectionRatePct}%</span>
                       </div>
                     </CardContent>
                   </Card>
@@ -757,7 +858,7 @@ export function BureauAnalyticsDashboard({
                   </div>
                 </div>
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                  {customKpis.map((card) => {
+                  {customKpis.map((card: CustomKpiCard) => {
                     const { value, subtitle } = computeCustomKpiValue(card);
                     const pct = card.target && card.target > 0 ? Math.min(100, Math.round((value / card.target) * 100)) : null;
                     return (
@@ -803,14 +904,501 @@ export function BureauAnalyticsDashboard({
             );
           }
 
-          // 3. PROFIT & REVENUE TREND
-          if (w.id === 'profit_trend') {
+          // 3. TERMINAL OVERVIEW TABLE (Prototype Table + Interactive Drill-Down)
+          if (w.id === 'terminal_overview') {
+            return (
+              <Card key={w.id} className={spanClass}>
+                <CardHeader className="flex flex-row items-center justify-between pb-3 border-b border-border/60">
+                  <div>
+                    <CardTitle className="text-base flex items-center gap-2">
+                      <Building2 className="h-4 w-4 text-sky-500" /> {w.title}
+                    </CardTitle>
+                    <CardDescription className="text-xs">{w.description}</CardDescription>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {renderChartSwitcher(w)}
+                    <Button variant="outline" size="sm" className="h-7 text-xs" asChild>
+                      <Link href="/terminals">View details <ArrowRight className="ml-1 h-3 w-3" /></Link>
+                    </Button>
+                    {renderEditControls(w, idx)}
+                  </div>
+                </CardHeader>
+                <CardContent className="p-0">
+                  {data.terminalBreakdown.length === 0 ? (
+                    <p className="py-10 text-center text-sm text-muted-foreground">No terminal records found.</p>
+                  ) : w.chartType === 'bar' ? (
+                    <div className="p-4">
+                      <ResponsiveContainer width="100%" height={260}>
+                        <BarChart data={data.terminalBreakdown}>
+                          <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                          <XAxis dataKey="terminalName" fontSize={11} stroke="hsl(var(--muted-foreground))" />
+                          <YAxis fontSize={11} stroke="hsl(var(--muted-foreground))" />
+                          <Tooltip contentStyle={{ background: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: 8, fontSize: 12 }} />
+                          <Legend wrapperStyle={{ fontSize: 12 }} />
+                          <Bar dataKey="dispatchesPeriod" name="Dispatches" fill="#0ea5e9" radius={[4, 4, 0, 0]} />
+                          <Bar dataKey="currentWaiting" name="Queue" fill="#f59e0b" radius={[4, 4, 0, 0]} />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead className="text-xs">Terminal</TableHead>
+                            <TableHead className="text-right text-xs">Assigned</TableHead>
+                            <TableHead className="text-right text-xs">Present</TableHead>
+                            <TableHead className="text-right text-xs">Compliance</TableHead>
+                            <TableHead className="text-right text-xs">Queue</TableHead>
+                            <TableHead className="text-right text-xs">Dispatch</TableHead>
+                            <TableHead className="text-right text-xs">Viol.</TableHead>
+                            <TableHead className="text-right text-xs">Status</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {data.terminalBreakdown.map((t: TerminalBreakdownItem) => {
+                            const selected = terminalId === t.terminalId;
+                            return (
+                              <TableRow
+                                key={t.terminalId}
+                                className={`text-xs transition-colors ${selected ? 'bg-emerald-500/10' : 'hover:bg-muted/40'}`}
+                              >
+                                <TableCell>
+                                  <button
+                                    type="button"
+                                    onClick={() => setDetailTerminal(t)}
+                                    className="font-semibold text-sky-600 dark:text-sky-400 hover:underline text-left block"
+                                  >
+                                    {t.terminalName}
+                                  </button>
+                                  <span className="text-[10px] text-muted-foreground font-mono">
+                                    Today: {fmtMoney(t.profitToday)} ETB
+                                  </span>
+                                </TableCell>
+                                <TableCell className="text-right font-mono">{t.assignedVehicles ?? 0}</TableCell>
+                                <TableCell className="text-right font-mono">{t.presentVehicles ?? 0}</TableCell>
+                                <TableCell className="text-right font-mono text-emerald-600 dark:text-emerald-400 font-semibold">{t.complianceRatePct}%</TableCell>
+                                <TableCell className="text-right font-mono">{t.currentWaiting}</TableCell>
+                                <TableCell className="text-right font-mono font-semibold">{t.dispatchesPeriod}</TableCell>
+                                <TableCell className="text-right font-mono text-rose-500 font-semibold">{t.violationsCount}</TableCell>
+                                <TableCell className="text-right">{renderStatePill(t.operationalState)}</TableCell>
+                              </TableRow>
+                            );
+                          })}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            );
+          }
+
+          // 4. REAL-TIME ARRIVALS & DISPATCH (Dual Blue/Green Chart from Prototype)
+          if (w.id === 'arrivals_dispatch') {
+            return (
+              <Card key={w.id} className={spanClass}>
+                <CardHeader className="flex flex-row items-center justify-between pb-3 border-b border-border/60">
+                  <div>
+                    <CardTitle className="text-base flex items-center gap-2">
+                      <TrendingUp className="h-4 w-4 text-sky-500" /> {w.title}
+                    </CardTitle>
+                    <CardDescription className="text-xs">{w.description}</CardDescription>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {renderChartSwitcher(w)}
+                    {renderEditControls(w, idx)}
+                  </div>
+                </CardHeader>
+                <CardContent className="pt-4">
+                  <ResponsiveContainer width="100%" height={265}>
+                    {w.chartType === 'area' ? (
+                      <AreaChart data={data.timeSeries}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                        <XAxis dataKey="label" fontSize={11} stroke="hsl(var(--muted-foreground))" />
+                        <YAxis fontSize={11} stroke="hsl(var(--muted-foreground))" />
+                        <Tooltip contentStyle={{ background: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: 8, fontSize: 12 }} />
+                        <Legend wrapperStyle={{ fontSize: 12 }} />
+                        <Area type="monotone" dataKey="checkIns" name="Arrivals (Check-Ins)" stroke="#37a8f8" fill="#37a8f8" fillOpacity={0.22} strokeWidth={2} />
+                        <Area type="monotone" dataKey="dispatches" name="Dispatches Out" stroke="#22c777" fill="#22c777" fillOpacity={0.22} strokeWidth={2} />
+                      </AreaChart>
+                    ) : w.chartType === 'line' ? (
+                      <LineChart data={data.timeSeries}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                        <XAxis dataKey="label" fontSize={11} stroke="hsl(var(--muted-foreground))" />
+                        <YAxis fontSize={11} stroke="hsl(var(--muted-foreground))" />
+                        <Tooltip contentStyle={{ background: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: 8, fontSize: 12 }} />
+                        <Legend wrapperStyle={{ fontSize: 12 }} />
+                        <Line type="monotone" dataKey="checkIns" name="Arrivals (Check-Ins)" stroke="#37a8f8" strokeWidth={2.5} dot={{ r: 3 }} />
+                        <Line type="monotone" dataKey="dispatches" name="Dispatches Out" stroke="#22c777" strokeWidth={2.5} dot={{ r: 3 }} />
+                      </LineChart>
+                    ) : (
+                      <BarChart data={data.timeSeries}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                        <XAxis dataKey="label" fontSize={11} stroke="hsl(var(--muted-foreground))" />
+                        <YAxis fontSize={11} stroke="hsl(var(--muted-foreground))" />
+                        <Tooltip contentStyle={{ background: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: 8, fontSize: 12 }} />
+                        <Legend wrapperStyle={{ fontSize: 12 }} />
+                        <Bar dataKey="checkIns" name="Arrivals" fill="#37a8f8" radius={[4, 4, 0, 0]} />
+                        <Bar dataKey="dispatches" name="Dispatch" fill="#22c777" radius={[4, 4, 0, 0]} />
+                      </BarChart>
+                    )}
+                  </ResponsiveContainer>
+                </CardContent>
+              </Card>
+            );
+          }
+
+          // 5. 3-CARD EXECUTIVE ROW: Compliance Ring + Violation Summary + Exit Payments
+          if (w.id === 'compliance_violations_payments') {
+            const compPct = Math.max(0, Math.min(100, s.complianceRatePct || 0));
+            const onTrack = compPct >= 90;
+            return (
+              <div key={w.id} className={`${spanClass} space-y-2`}>
+                {editMode && (
+                  <div className="flex items-center justify-between px-2 py-1 rounded bg-muted/60 border border-border text-xs">
+                    <span className="font-semibold">{w.title}</span>
+                    {renderEditControls(w, idx)}
+                  </div>
+                )}
+                <div className="grid gap-4 lg:grid-cols-3">
+                  {/* Card 1: Quarterly Assignment Compliance Ring */}
+                  <Card>
+                    <CardHeader className="pb-3 border-b border-border/60 flex flex-row items-center justify-between">
+                      <CardTitle className="text-sm font-bold flex items-center gap-2">
+                        <ShieldCheck className="h-4 w-4 text-emerald-500" /> Assignment Compliance
+                      </CardTitle>
+                      <Badge variant="outline" className="text-[10px]">Target ≥ 90%</Badge>
+                    </CardHeader>
+                    <CardContent className="p-5 flex items-center gap-5">
+                      <div
+                        className="relative h-28 w-28 shrink-0 rounded-full flex items-center justify-center shadow-inner"
+                        style={{
+                          background: `conic-gradient(${onTrack ? '#22c777' : '#f59e0b'} 0% ${compPct}%, hsl(var(--muted)) ${compPct}% 100%)`,
+                        }}
+                      >
+                        <div className="h-[84px] w-[84px] rounded-full bg-card flex flex-col items-center justify-center border border-border">
+                          <span className="text-xl font-extrabold">{compPct}%</span>
+                        </div>
+                      </div>
+                      <div className="space-y-2">
+                        <div className={`text-xs font-semibold flex items-center gap-1.5 ${onTrack ? 'text-emerald-500' : 'text-amber-500'}`}>
+                          <span className={`h-2 w-2 rounded-full ${onTrack ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+                          {onTrack ? 'On track' : 'Needs attention'}
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          {s.totalDispatches} compliant dispatches vs {s.violationsCount} incidents in selected period.
+                        </p>
+                        <Button variant="outline" size="sm" className="h-7 text-xs" asChild>
+                          <Link href="/rosters">Compliance details <ArrowRight className="ml-1 h-3 w-3" /></Link>
+                        </Button>
+                      </div>
+                    </CardContent>
+                  </Card>
+
+                  {/* Card 2: Violation Summary */}
+                  <Card>
+                    <CardHeader className="pb-3 border-b border-border/60 flex flex-row items-center justify-between">
+                      <CardTitle className="text-sm font-bold flex items-center gap-2">
+                        <ShieldAlert className="h-4 w-4 text-rose-500" /> Violation Summary
+                      </CardTitle>
+                      <Button variant="outline" size="sm" className="h-7 text-xs" asChild>
+                        <Link href="/violations">View all <ArrowRight className="ml-1 h-3 w-3" /></Link>
+                      </Button>
+                    </CardHeader>
+                    <CardContent className="p-5 flex items-start gap-5">
+                      <div>
+                        <div className="text-3xl font-extrabold text-rose-500">{s.violationsCount}</div>
+                        <div className="text-[11px] text-muted-foreground mt-0.5">{s.openViolationsCount} open / active</div>
+                        <Badge variant="outline" className="mt-2 text-[10px] border-emerald-500/40 text-emerald-600 dark:text-emerald-400">
+                          Service Allowed
+                        </Badge>
+                      </div>
+                      <div className="flex-1 space-y-1.5 text-xs">
+                        {data.violationsByType.length === 0 ? (
+                          <p className="text-muted-foreground">No violations recorded in selected scope.</p>
+                        ) : (
+                          data.violationsByType.slice(0, 4).map((v: ViolationMixItem) => (
+                            <div key={v.type} className="flex items-center justify-between border-b border-border/50 pb-1 last:border-0">
+                              <span className="text-muted-foreground truncate pr-2 capitalize">{v.type.replace(/_/g, ' ').toLowerCase()}</span>
+                              <span className="font-mono font-bold">{v.count}</span>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </CardContent>
+                  </Card>
+
+                  {/* Card 3: Exit Payments Summary */}
+                  <Card>
+                    <CardHeader className="pb-3 border-b border-border/60 flex flex-row items-center justify-between">
+                      <CardTitle className="text-sm font-bold flex items-center gap-2">
+                        <DollarSign className="h-4 w-4 text-sky-500" /> Exit Payments & Wallet
+                      </CardTitle>
+                      <Button variant="outline" size="sm" className="h-7 text-xs" asChild>
+                        <Link href="/dispatch-fees">Payment details <ArrowRight className="ml-1 h-3 w-3" /></Link>
+                      </Button>
+                    </CardHeader>
+                    <CardContent className="p-5 space-y-2.5">
+                      <div className="text-2xl font-extrabold text-sky-500">{fmtMoney(s.dispatchRevenue)} ETB</div>
+                      <div className="text-xs text-muted-foreground">
+                        Avg fee per exit: <strong className="text-foreground">{fmtMoney(s.avgFeePerDispatch)} ETB</strong> • Penalty Fines: <strong className="text-foreground">{fmtMoney(s.penaltyRevenue)} ETB</strong>
+                      </div>
+                      <div className="flex items-center justify-between text-xs pt-1">
+                        <span className="text-emerald-500 font-semibold flex items-center gap-1">
+                          <CheckCircle2 className="h-3.5 w-3.5" /> {s.collectionRatePct}% Paid Collection
+                        </span>
+                        {(s.pendingPaymentsCount ?? 0) > 0 && (
+                          <Badge variant="outline" className="border-amber-500/40 text-amber-500 text-[10px]">
+                            {s.pendingPaymentsCount} Pending
+                          </Badge>
+                        )}
+                      </div>
+                    </CardContent>
+                  </Card>
+                </div>
+              </div>
+            );
+          }
+
+          // 6. QUEUE BY TERMINAL + ENTRANCE/EXIT CAMERAS
+          if (w.id === 'queue_and_cameras') {
+            return (
+              <div key={w.id} className={`${spanClass} space-y-2`}>
+                {editMode && (
+                  <div className="flex items-center justify-between px-2 py-1 rounded bg-muted/60 border border-border text-xs">
+                    <span className="font-semibold">{w.title}</span>
+                    {renderEditControls(w, idx)}
+                  </div>
+                )}
+                <div className="grid gap-4 lg:grid-cols-2">
+                  {/* Queue & Dispatch by Terminal */}
+                  <Card>
+                    <CardHeader className="pb-3 border-b border-border/60 flex flex-row items-center justify-between">
+                      <div>
+                        <CardTitle className="text-base flex items-center gap-2">
+                          <ListOrdered className="h-4 w-4 text-amber-500" /> Queue & Dispatch by Terminal
+                        </CardTitle>
+                        <CardDescription className="text-xs">Live waiting queue, loading bays & average wait minutes</CardDescription>
+                      </div>
+                      <Button variant="outline" size="sm" className="h-7 text-xs" asChild>
+                        <Link href="/queue">Open queue <ArrowRight className="ml-1 h-3 w-3" /></Link>
+                      </Button>
+                    </CardHeader>
+                    <CardContent className="p-0">
+                      <div className="overflow-x-auto">
+                        <Table>
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead className="text-xs">Terminal</TableHead>
+                              <TableHead className="text-right text-xs">Queue</TableHead>
+                              <TableHead className="text-right text-xs">Loading</TableHead>
+                              <TableHead className="text-right text-xs">Avg Wait</TableHead>
+                              <TableHead className="text-right text-xs">State</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {data.terminalBreakdown.map((t: TerminalBreakdownItem) => (
+                              <TableRow key={t.terminalId} className="text-xs">
+                                <TableCell className="font-medium">{t.terminalName}</TableCell>
+                                <TableCell className="text-right font-mono font-bold text-amber-500">{t.currentWaiting}</TableCell>
+                                <TableCell className="text-right font-mono">{t.loadingCount ?? 0}</TableCell>
+                                <TableCell className="text-right font-mono">{t.avgWaitMinutes ?? 0} min</TableCell>
+                                <TableCell className="text-right">{renderStatePill(t.operationalState)}</TableCell>
+                              </TableRow>
+                            ))}
+                          </TableBody>
+                        </Table>
+                      </div>
+                    </CardContent>
+                  </Card>
+
+                  {/* Entrance & Exit Cameras */}
+                  <Card>
+                    <CardHeader className="pb-3 border-b border-border/60 flex flex-row items-center justify-between">
+                      <div>
+                        <CardTitle className="text-base flex items-center gap-2">
+                          <Camera className="h-4 w-4 text-sky-500" /> Entrance & Exit Cameras
+                        </CardTitle>
+                        <CardDescription className="text-xs">
+                          Online: {s.camerasOnline ?? 0}/{s.camerasTotal ?? cameras.length} • ALPR Acceptance: {s.alprAcceptanceRate}%
+                        </CardDescription>
+                      </div>
+                      <Button variant="outline" size="sm" className="h-7 text-xs" asChild>
+                        <Link href="/cameras">Camera panel <ArrowRight className="ml-1 h-3 w-3" /></Link>
+                      </Button>
+                    </CardHeader>
+                    <CardContent className="p-4">
+                      {cameras.length === 0 ? (
+                        <div className="grid grid-cols-2 gap-3">
+                          <div className="h-28 rounded-lg bg-slate-900 border border-slate-800 flex flex-col justify-between p-3 text-slate-300 text-xs">
+                            <span className="text-slate-400">Entrance Gate Monitor</span>
+                            <span className="font-mono text-[11px] text-amber-400">No camera paired yet</span>
+                          </div>
+                          <div className="h-28 rounded-lg bg-slate-900 border border-slate-800 flex flex-col justify-between p-3 text-slate-300 text-xs">
+                            <span className="text-slate-400">Exit Gate Monitor</span>
+                            <span className="font-mono text-[11px] text-amber-400">No camera paired yet</span>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          {cameras.slice(0, 4).map((cam: BureauCameraFeedItem) => {
+                            const online = cam.status === 'ACTIVE';
+                            return (
+                              <Link
+                                key={cam.id}
+                                href={`/cameras/${cam.id}`}
+                                className="group relative h-28 rounded-lg bg-gradient-to-br from-[#12263d] to-[#0a1829] border border-slate-700/80 p-3 flex flex-col justify-between overflow-hidden hover:border-sky-500/60 transition-colors"
+                              >
+                                <div className="flex items-center justify-between text-[11px]">
+                                  <Badge variant="outline" className="border-slate-600 text-slate-200 text-[10px]">
+                                    {cam.cameraType}
+                                  </Badge>
+                                  <span className={`font-semibold flex items-center gap-1 ${online ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                    <span className={`h-1.5 w-1.5 rounded-full ${online ? 'bg-emerald-400 animate-pulse' : 'bg-rose-400'}`} />
+                                    {online ? 'Online' : cam.status}
+                                  </span>
+                                </div>
+                                <div>
+                                  <p className="text-xs font-semibold text-white truncate group-hover:text-sky-300">{cam.name}</p>
+                                  <p className="text-[10px] text-slate-400 truncate">
+                                    {cam.terminalName} • {cam.gateName}
+                                  </p>
+                                </div>
+                              </Link>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+                </div>
+              </div>
+            );
+          }
+
+          // 7. RECENT VIOLATIONS + LIVE ACTIVITY FEED
+          if (w.id === 'violations_and_activity') {
+            return (
+              <div key={w.id} className={`${spanClass} space-y-2`}>
+                {editMode && (
+                  <div className="flex items-center justify-between px-2 py-1 rounded bg-muted/60 border border-border text-xs">
+                    <span className="font-semibold">{w.title}</span>
+                    {renderEditControls(w, idx)}
+                  </div>
+                )}
+                <div className="grid gap-4 lg:grid-cols-2">
+                  {/* Recent Violations Table */}
+                  <Card>
+                    <CardHeader className="pb-3 border-b border-border/60 flex flex-row items-center justify-between">
+                      <div>
+                        <CardTitle className="text-base flex items-center gap-2">
+                          <AlertTriangle className="h-4 w-4 text-rose-500" /> Recent Violations
+                        </CardTitle>
+                        <CardDescription className="text-xs">Policy: Violation logged; taxi service remains allowed unless restricted</CardDescription>
+                      </div>
+                      <Button variant="outline" size="sm" className="h-7 text-xs" asChild>
+                        <Link href="/violations">Review <ArrowRight className="ml-1 h-3 w-3" /></Link>
+                      </Button>
+                    </CardHeader>
+                    <CardContent className="p-0">
+                      {recentViolations.length === 0 ? (
+                        <p className="py-10 text-center text-sm text-muted-foreground">No recent violations in selected window.</p>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <Table>
+                            <TableHeader>
+                              <TableRow>
+                                <TableHead className="text-xs">Time</TableHead>
+                                <TableHead className="text-xs">Terminal</TableHead>
+                                <TableHead className="text-xs">Taxi</TableHead>
+                                <TableHead className="text-xs">Violation</TableHead>
+                                <TableHead className="text-right text-xs">Penalty</TableHead>
+                                <TableHead className="text-right text-xs">Service</TableHead>
+                              </TableRow>
+                            </TableHeader>
+                            <TableBody>
+                              {recentViolations.slice(0, 6).map((v: BureauRecentViolationItem) => (
+                                <TableRow key={v.id} className="text-xs">
+                                  <TableCell className="font-mono text-muted-foreground">{v.time}</TableCell>
+                                  <TableCell>{v.terminalName}</TableCell>
+                                  <TableCell>
+                                    <button
+                                      type="button"
+                                      onClick={() => setSelectedPlate(v.plateNumber)}
+                                      className="font-mono font-bold text-sky-600 dark:text-sky-400 hover:underline"
+                                    >
+                                      {v.plateNumber}
+                                    </button>
+                                  </TableCell>
+                                  <TableCell className="capitalize">{v.type.replace(/_/g, ' ').toLowerCase()}</TableCell>
+                                  <TableCell className="text-right font-mono font-semibold text-amber-600 dark:text-amber-400">{fmtMoney(v.penaltyAmount)} ETB</TableCell>
+                                  <TableCell className="text-right">
+                                    <Badge variant="outline" className="text-[10px] border-emerald-500/40 text-emerald-600 dark:text-emerald-400 bg-emerald-500/10">
+                                      Allowed
+                                    </Badge>
+                                  </TableCell>
+                                </TableRow>
+                              ))}
+                            </TableBody>
+                          </Table>
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+
+                  {/* Live Activity Feed */}
+                  <Card>
+                    <CardHeader className="pb-3 border-b border-border/60 flex flex-row items-center justify-between">
+                      <div>
+                        <CardTitle className="text-base flex items-center gap-2">
+                          <Activity className="h-4 w-4 text-emerald-500" /> Live Activity Feed
+                        </CardTitle>
+                        <CardDescription className="text-xs">Entries, dispatches, wallet settlements & compliance events</CardDescription>
+                      </div>
+                    </CardHeader>
+                    <CardContent className="p-4">
+                      {recentActivity.length === 0 ? (
+                        <p className="py-8 text-center text-sm text-muted-foreground">No recent activity in selected window.</p>
+                      ) : (
+                        <div className="space-y-2.5 max-h-[260px] overflow-y-auto pr-1 scrollbar-thin">
+                          {recentActivity.map((item: BureauActivityItem) => (
+                            <div key={item.id} className="flex items-start gap-3 pb-2.5 border-b border-border/50 last:border-0 text-xs">
+                              <span className="font-mono text-[11px] text-muted-foreground shrink-0 w-12">{item.time}</span>
+                              <div className="flex-1 min-w-0">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-semibold text-foreground">{item.title}</span>
+                                  {item.plateNumber && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setSelectedPlate(item.plateNumber!)}
+                                      className="font-mono text-[11px] font-bold text-sky-500 hover:underline shrink-0"
+                                    >
+                                      {item.plateNumber}
+                                    </button>
+                                  )}
+                                </div>
+                                <p className="text-[11px] text-muted-foreground mt-0.5 truncate">{item.detail}</p>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+                </div>
+              </div>
+            );
+          }
+
+          // 8. TERMINAL PROFIT MATRIX (DAILY & WEEKLY PROGRESS)
+          if (w.id === 'terminal_leaderboard') {
             return (
               <Card key={w.id} className={spanClass}>
                 <CardHeader className="flex flex-row items-start justify-between pb-2">
                   <div>
                     <CardTitle className="text-base flex items-center gap-2">
-                      <TrendingUp className="h-4 w-4 text-emerald-600" /> {w.title}
+                      <Building2 className="h-4 w-4 text-emerald-500" /> {w.title}
                     </CardTitle>
                     <CardDescription>{w.description}</CardDescription>
                   </div>
@@ -820,7 +1408,90 @@ export function BureauAnalyticsDashboard({
                   </div>
                 </CardHeader>
                 <CardContent>
-                  <ResponsiveContainer width="100%" height={270}>
+                  {data.terminalBreakdown.length === 0 ? (
+                    <p className="py-10 text-center text-sm text-muted-foreground">No terminal data found.</p>
+                  ) : w.chartType === 'table' ? (
+                    <div className="overflow-x-auto">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Terminal</TableHead>
+                            <TableHead className="text-right">Today Profit</TableHead>
+                            <TableHead className="text-right">Weekly Profit</TableHead>
+                            <TableHead className="text-right">Period Profit</TableHead>
+                            <TableHead className="text-right">Trips (D/W)</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {data.terminalBreakdown.map((t: TerminalBreakdownItem) => {
+                            const selected = terminalId === t.terminalId;
+                            return (
+                              <TableRow
+                                key={t.terminalId}
+                                onClick={() => setTerminalId(selected ? 'ALL' : t.terminalId)}
+                                className={`cursor-pointer transition-colors ${selected ? 'bg-emerald-500/10 font-semibold' : 'hover:bg-muted/50'}`}
+                              >
+                                <TableCell className="text-xs">
+                                  <div className="font-medium flex items-center gap-1.5">
+                                    {t.terminalName}
+                                    {selected && <Badge className="bg-emerald-600 text-white text-[9px] px-1">Focused</Badge>}
+                                  </div>
+                                  <span className="text-[10px] text-muted-foreground">{t.shareOfProfitPct}% share</span>
+                                </TableCell>
+                                <TableCell className="text-right font-mono text-xs text-emerald-600">{fmtMoney(t.profitToday)}</TableCell>
+                                <TableCell className="text-right font-mono text-xs">{fmtMoney(t.profitWeek)}</TableCell>
+                                <TableCell className="text-right font-mono text-xs font-bold">{fmtMoney(t.profitPeriod)}</TableCell>
+                                <TableCell className="text-right font-mono text-xs">{t.dispatchesToday} / {t.dispatchesWeek}</TableCell>
+                              </TableRow>
+                            );
+                          })}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  ) : (
+                    <ResponsiveContainer width="100%" height={265}>
+                      <BarChart
+                        data={data.terminalBreakdown}
+                        onClick={(state: any) => {
+                          const clicked = state?.activePayload?.[0]?.payload as TerminalBreakdownItem | undefined;
+                          if (clicked?.terminalId) {
+                            setTerminalId(terminalId === clicked.terminalId ? 'ALL' : clicked.terminalId);
+                          }
+                        }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                        <XAxis dataKey="terminalName" fontSize={11} stroke="hsl(var(--muted-foreground))" />
+                        <YAxis fontSize={11} stroke="hsl(var(--muted-foreground))" />
+                        <Tooltip contentStyle={{ background: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: 8, fontSize: 12 }} />
+                        <Legend wrapperStyle={{ fontSize: 12 }} />
+                        <Bar dataKey="profitToday" name="Today Profit (ETB)" fill="#10b981" radius={[4, 4, 0, 0]} className="cursor-pointer" />
+                        <Bar dataKey="profitWeek" name="Weekly Profit (ETB)" fill="#0ea5e9" radius={[4, 4, 0, 0]} className="cursor-pointer" />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  )}
+                </CardContent>
+              </Card>
+            );
+          }
+
+          // 9. PROFIT & REVENUE TREND
+          if (w.id === 'profit_trend') {
+            return (
+              <Card key={w.id} className={spanClass}>
+                <CardHeader className="flex flex-row items-start justify-between pb-2">
+                  <div>
+                    <CardTitle className="text-base flex items-center gap-2">
+                      <DollarSign className="h-4 w-4 text-emerald-600" /> {w.title}
+                    </CardTitle>
+                    <CardDescription>{w.description}</CardDescription>
+                  </div>
+                  <div className="flex items-center">
+                    {renderChartSwitcher(w)}
+                    {renderEditControls(w, idx)}
+                  </div>
+                </CardHeader>
+                <CardContent>
+                  <ResponsiveContainer width="100%" height={265}>
                     {w.chartType === 'bar' ? (
                       <BarChart data={data.timeSeries}>
                         <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
@@ -828,7 +1499,7 @@ export function BureauAnalyticsDashboard({
                         <YAxis fontSize={11} stroke="hsl(var(--muted-foreground))" />
                         <Tooltip contentStyle={{ background: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: 8, fontSize: 12 }} />
                         <Legend wrapperStyle={{ fontSize: 12 }} />
-                        <Bar dataKey="dispatchRevenue" name="Dispatch Fees (ETB)" stackId="a" fill="#10b981" radius={[0, 0, 0, 0]} />
+                        <Bar dataKey="dispatchRevenue" name="Dispatch Fees (ETB)" stackId="a" fill="#10b981" />
                         <Bar dataKey="penaltyRevenue" name="Penalty Fines (ETB)" stackId="a" fill="#f59e0b" radius={[4, 4, 0, 0]} />
                       </BarChart>
                     ) : w.chartType === 'line' ? (
@@ -869,94 +1540,7 @@ export function BureauAnalyticsDashboard({
             );
           }
 
-          // 4. TERMINAL PROGRESS & PROFIT LEADERBOARD (CROSS-FILTERABLE)
-          if (w.id === 'terminal_leaderboard') {
-            return (
-              <Card key={w.id} className={spanClass}>
-                <CardHeader className="flex flex-row items-start justify-between pb-2">
-                  <div>
-                    <CardTitle className="text-base flex items-center gap-2">
-                      <Building2 className="h-4 w-4 text-primary" /> {w.title}
-                    </CardTitle>
-                    <CardDescription>{w.description}</CardDescription>
-                  </div>
-                  <div className="flex items-center">
-                    {renderChartSwitcher(w)}
-                    {renderEditControls(w, idx)}
-                  </div>
-                </CardHeader>
-                <CardContent>
-                  {data.terminalBreakdown.length === 0 ? (
-                    <p className="py-10 text-center text-sm text-muted-foreground">No terminal data found.</p>
-                  ) : w.chartType === 'table' ? (
-                    <div className="overflow-x-auto">
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead>Terminal</TableHead>
-                            <TableHead className="text-right">Today Profit</TableHead>
-                            <TableHead className="text-right">Weekly Profit</TableHead>
-                            <TableHead className="text-right">Period Profit</TableHead>
-                            <TableHead className="text-right">Trips (D/W)</TableHead>
-                            <TableHead className="text-right">Util %</TableHead>
-                            <TableHead className="text-right">Compliance</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {data.terminalBreakdown.map((t: TerminalBreakdownItem) => {
-                            const selected = terminalId === t.terminalId;
-                            return (
-                              <TableRow
-                                key={t.terminalId}
-                                onClick={() => setTerminalId(selected ? 'ALL' : t.terminalId)}
-                                className={`cursor-pointer transition-colors ${selected ? 'bg-emerald-500/10 font-semibold' : 'hover:bg-muted/50'}`}
-                              >
-                                <TableCell className="text-xs">
-                                  <div className="font-medium flex items-center gap-1.5">
-                                    {t.terminalName}
-                                    {selected && <Badge className="bg-emerald-600 text-white text-[9px] px-1">Focused</Badge>}
-                                  </div>
-                                  <span className="text-[10px] text-muted-foreground">{t.shareOfProfitPct}% share</span>
-                                </TableCell>
-                                <TableCell className="text-right font-mono text-xs text-emerald-600">{fmtMoney(t.profitToday)}</TableCell>
-                                <TableCell className="text-right font-mono text-xs">{fmtMoney(t.profitWeek)}</TableCell>
-                                <TableCell className="text-right font-mono text-xs font-bold">{fmtMoney(t.profitPeriod)}</TableCell>
-                                <TableCell className="text-right font-mono text-xs">{t.dispatchesToday} / {t.dispatchesWeek}</TableCell>
-                                <TableCell className="text-right font-mono text-xs">{t.utilizationPct}%</TableCell>
-                                <TableCell className="text-right font-mono text-xs">{t.complianceRatePct}%</TableCell>
-                              </TableRow>
-                            );
-                          })}
-                        </TableBody>
-                      </Table>
-                    </div>
-                  ) : (
-                    <ResponsiveContainer width="100%" height={270}>
-                      <BarChart
-                        data={data.terminalBreakdown}
-                        onClick={(state: any) => {
-                          const clicked = state?.activePayload?.[0]?.payload as TerminalBreakdownItem | undefined;
-                          if (clicked?.terminalId) {
-                            setTerminalId(terminalId === clicked.terminalId ? 'ALL' : clicked.terminalId);
-                          }
-                        }}
-                      >
-                        <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
-                        <XAxis dataKey="terminalName" fontSize={11} stroke="hsl(var(--muted-foreground))" />
-                        <YAxis fontSize={11} stroke="hsl(var(--muted-foreground))" />
-                        <Tooltip contentStyle={{ background: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: 8, fontSize: 12 }} />
-                        <Legend wrapperStyle={{ fontSize: 12 }} />
-                        <Bar dataKey="profitToday" name="Today Profit (ETB)" fill="#10b981" radius={[4, 4, 0, 0]} className="cursor-pointer" />
-                        <Bar dataKey="profitWeek" name="Weekly Profit (ETB)" fill="#0ea5e9" radius={[4, 4, 0, 0]} className="cursor-pointer" />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  )}
-                </CardContent>
-              </Card>
-            );
-          }
-
-          // 5. ROUTE CORRIDOR PROFITABILITY
+          // 10. ROUTE CORRIDOR PROFITABILITY
           if (w.id === 'route_performance') {
             return (
               <Card key={w.id} className={spanClass}>
@@ -1014,7 +1598,7 @@ export function BureauAnalyticsDashboard({
             );
           }
 
-          // 6. PEAK HOURS OPERATIONAL LOAD
+          // 11. PEAK HOURS OPERATIONAL LOAD
           if (w.id === 'peak_hours') {
             return (
               <Card key={w.id} className={spanClass}>
@@ -1037,7 +1621,7 @@ export function BureauAnalyticsDashboard({
                         <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
                         <XAxis dataKey="hour" fontSize={10} stroke="hsl(var(--muted-foreground))" />
                         <YAxis fontSize={11} stroke="hsl(var(--muted-foreground))" />
-                        <Tooltip contentStyle={{ background: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: 8, fontSize: 12 }} />
+                        <Tooltip />
                         <Legend wrapperStyle={{ fontSize: 12 }} />
                         <Bar dataKey="checkIns" name="Gate Check-Ins" fill="#8b5cf6" radius={[3, 3, 0, 0]} />
                         <Bar dataKey="dispatches" name="Dispatches Out" fill="#10b981" radius={[3, 3, 0, 0]} />
@@ -1047,7 +1631,7 @@ export function BureauAnalyticsDashboard({
                         <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
                         <XAxis dataKey="hour" fontSize={10} stroke="hsl(var(--muted-foreground))" />
                         <YAxis fontSize={11} stroke="hsl(var(--muted-foreground))" />
-                        <Tooltip contentStyle={{ background: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: 8, fontSize: 12 }} />
+                        <Tooltip />
                         <Legend wrapperStyle={{ fontSize: 12 }} />
                         <Line type="monotone" dataKey="checkIns" name="Gate Check-Ins" stroke="#8b5cf6" strokeWidth={2} />
                         <Line type="monotone" dataKey="dispatches" name="Dispatches Out" stroke="#10b981" strokeWidth={2} />
@@ -1057,7 +1641,7 @@ export function BureauAnalyticsDashboard({
                         <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
                         <XAxis dataKey="hour" fontSize={10} stroke="hsl(var(--muted-foreground))" />
                         <YAxis fontSize={11} stroke="hsl(var(--muted-foreground))" />
-                        <Tooltip contentStyle={{ background: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: 8, fontSize: 12 }} />
+                        <Tooltip />
                         <Legend wrapperStyle={{ fontSize: 12 }} />
                         <Area type="monotone" dataKey="checkIns" name="Gate Check-Ins" stroke="#8b5cf6" fill="#8b5cf6" fillOpacity={0.2} />
                         <Area type="monotone" dataKey="dispatches" name="Dispatches Out" stroke="#10b981" fill="#10b981" fillOpacity={0.2} />
@@ -1069,7 +1653,7 @@ export function BureauAnalyticsDashboard({
             );
           }
 
-          // 7. FLEET TYPE & PAYMENT COLLECTION MIX
+          // 12. FLEET & PAYMENT COLLECTION MIX
           if (w.id === 'fleet_payment') {
             return (
               <Card key={w.id} className={spanClass}>
@@ -1134,7 +1718,7 @@ export function BureauAnalyticsDashboard({
             );
           }
 
-          // 8. DISPATCHER LEADERBOARD
+          // 13. DISPATCHER LEADERBOARD
           if (w.id === 'dispatcher_leaderboard') {
             return (
               <Card key={w.id} className={spanClass}>
@@ -1190,93 +1774,164 @@ export function BureauAnalyticsDashboard({
             );
           }
 
-          // 9. VIOLATIONS & PENALTY MIX
-          if (w.id === 'violations_mix') {
-            return (
-              <Card key={w.id} className={spanClass}>
-                <CardHeader className="flex flex-row items-start justify-between pb-2">
-                  <div>
-                    <CardTitle className="text-base flex items-center gap-2">
-                      <AlertTriangle className="h-4 w-4 text-rose-500" /> {w.title}
-                    </CardTitle>
-                    <CardDescription>{w.description}</CardDescription>
-                  </div>
-                  <div className="flex items-center">
-                    {renderChartSwitcher(w)}
-                    {renderEditControls(w, idx)}
-                  </div>
-                </CardHeader>
-                <CardContent>
-                  {data.violationsByType.length === 0 ? (
-                    <p className="py-10 text-center text-sm text-muted-foreground">Zero violations recorded in selected scope.</p>
-                  ) : w.chartType === 'table' ? (
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Violation Type</TableHead>
-                          <TableHead className="text-right">Count</TableHead>
-                          <TableHead className="text-right">Penalty Revenue (ETB)</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {data.violationsByType.map((v: ViolationMixItem) => (
-                          <TableRow key={v.type}>
-                            <TableCell className="text-xs font-medium">{v.type}</TableCell>
-                            <TableCell className="text-right font-mono text-xs">{v.count}</TableCell>
-                            <TableCell className="text-right font-mono text-xs font-bold text-amber-600">{fmtMoney(v.penaltyAmount)}</TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  ) : (
-                    <ResponsiveContainer width="100%" height={240}>
-                      <BarChart data={data.violationsByType}>
-                        <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
-                        <XAxis dataKey="type" fontSize={10} />
-                        <YAxis fontSize={11} />
-                        <Tooltip />
-                        <Bar dataKey="count" name="Incidents" fill="#ef4444" radius={[4, 4, 0, 0]} />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  )}
-                </CardContent>
-              </Card>
-            );
-          }
-
           return null;
         })}
       </div>
 
-      {/* Collapsible Live Operational Feed Section */}
+      {/* Collapsible Legacy Feed Section */}
       {legacyFeedSection && (
         <div className="space-y-3 pt-2">
           <Button
             variant="outline"
             size="sm"
-            onClick={() => setShowOpsFeeds((v) => !v)}
+            onClick={() => setShowOpsFeeds((v: boolean) => !v)}
             className="text-xs"
           >
             {showOpsFeeds ? <EyeOff className="mr-1.5 h-3.5 w-3.5" /> : <Eye className="mr-1.5 h-3.5 w-3.5" />}
-            {showOpsFeeds ? 'Hide Live Operational Feed Tables' : 'Show Live Operational Feed Tables (Dispatches, Violations, Audit & Overrides)'}
+            {showOpsFeeds ? 'Hide Detailed Operational Tables' : 'Show Detailed Operational Tables (Dispatches, Audit & Overrides)'}
           </Button>
           {showOpsFeeds && legacyFeedSection}
         </div>
       )}
+
+      {/* Alerts & Exceptions Modal (from Client Prototype) */}
+      <Dialog open={alertsOpen} onOpenChange={setAlertsOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Bell className="h-5 w-5 text-amber-500" /> Alerts & Operational Exceptions
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Live exception summary across selected terminals ({data.filters.terminalName}).
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 text-xs">
+            <div className="p-3 rounded-lg border border-border bg-muted/30 flex items-start gap-3">
+              <span className={`h-2.5 w-2.5 rounded-full mt-1 shrink-0 ${(s.pendingPaymentsCount ?? 0) > 0 ? 'bg-rose-500' : 'bg-emerald-500'}`} />
+              <div className="flex-1">
+                <p className="font-semibold">Exit Payment Reconciliation</p>
+                <p className="text-muted-foreground mt-0.5">
+                  {(s.pendingPaymentsCount ?? 0) > 0
+                    ? `${s.pendingPaymentsCount} dispatch payment(s) awaiting confirmation (${fmtMoney(s.pendingRevenue)} ETB pending).`
+                    : 'All recorded exits in this window are settled and paid.'}
+                </p>
+              </div>
+              <Button size="sm" variant="outline" className="h-7 text-xs" asChild>
+                <Link href="/dispatch-fees">Review</Link>
+              </Button>
+            </div>
+
+            <div className="p-3 rounded-lg border border-border bg-muted/30 flex items-start gap-3">
+              <span className={`h-2.5 w-2.5 rounded-full mt-1 shrink-0 ${s.openViolationsCount > 0 ? 'bg-amber-500' : 'bg-emerald-500'}`} />
+              <div className="flex-1">
+                <p className="font-semibold">Terminal & Assignment Compliance</p>
+                <p className="text-muted-foreground mt-0.5">
+                  {s.openViolationsCount} open violation record(s) logged. Operational rule: service remains allowed unless restricted.
+                </p>
+              </div>
+              <Button size="sm" variant="outline" className="h-7 text-xs" asChild>
+                <Link href="/violations">Open</Link>
+              </Button>
+            </div>
+
+            <div className="p-3 rounded-lg border border-border bg-muted/30 flex items-start gap-3">
+              <span className={`h-2.5 w-2.5 rounded-full mt-1 shrink-0 ${(s.camerasOffline ?? 0) > 0 ? 'bg-rose-500' : 'bg-emerald-500'}`} />
+              <div className="flex-1">
+                <p className="font-semibold">Camera & ALPR Gate Health</p>
+                <p className="text-muted-foreground mt-0.5">
+                  {s.camerasOnline ?? 0} of {s.camerasTotal ?? cameras.length} cameras active ({s.camerasOffline ?? 0} offline/maintenance).
+                </p>
+              </div>
+              <Button size="sm" variant="outline" className="h-7 text-xs" asChild>
+                <Link href="/cameras">Cameras</Link>
+              </Button>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button size="sm" onClick={() => setAlertsOpen(false)}>Close</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Terminal Detail Modal (from Client Prototype) */}
+      <Dialog open={!!detailTerminal} onOpenChange={(o: boolean) => !o && setDetailTerminal(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Building2 className="h-5 w-5 text-sky-500" /> Terminal Detail: {detailTerminal?.terminalName}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Live operational summary for {detailTerminal?.code}
+            </DialogDescription>
+          </DialogHeader>
+          {detailTerminal && (
+            <div className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-2">
+                <div className="p-2.5 rounded-lg border bg-muted/30">
+                  <span className="text-muted-foreground block">Assigned / Present</span>
+                  <span className="font-bold text-sm">{detailTerminal.assignedVehicles ?? 0} / {detailTerminal.presentVehicles ?? 0}</span>
+                </div>
+                <div className="p-2.5 rounded-lg border bg-muted/30">
+                  <span className="text-muted-foreground block">Compliance Rate</span>
+                  <span className="font-bold text-sm text-emerald-500">{detailTerminal.complianceRatePct}%</span>
+                </div>
+                <div className="p-2.5 rounded-lg border bg-muted/30">
+                  <span className="text-muted-foreground block">Today Profit</span>
+                  <span className="font-bold text-sm text-emerald-500">{fmtMoney(detailTerminal.profitToday)} ETB</span>
+                </div>
+                <div className="p-2.5 rounded-lg border bg-muted/30">
+                  <span className="text-muted-foreground block">Weekly Profit</span>
+                  <span className="font-bold text-sm">{fmtMoney(detailTerminal.profitWeek)} ETB</span>
+                </div>
+                <div className="p-2.5 rounded-lg border bg-muted/30">
+                  <span className="text-muted-foreground block">Live Queue / Avg Wait</span>
+                  <span className="font-bold text-sm">{detailTerminal.currentWaiting} ({detailTerminal.avgWaitMinutes ?? 0} min)</span>
+                </div>
+                <div className="p-2.5 rounded-lg border bg-muted/30">
+                  <span className="text-muted-foreground block">Violations</span>
+                  <span className="font-bold text-sm text-rose-500">{detailTerminal.violationsCount}</span>
+                </div>
+              </div>
+            </div>
+          )}
+          <DialogFooter className="gap-2">
+            {detailTerminal && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setTerminalId(detailTerminal.terminalId);
+                  setDetailTerminal(null);
+                }}
+              >
+                Filter Dashboard to Terminal
+              </Button>
+            )}
+            <Button size="sm" onClick={() => setDetailTerminal(null)}>Close</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Taxi 360 Profile Modal (when clicking plate in Violations or Activity Feed) */}
+      <VehicleHistoryModal
+        open={!!selectedPlate}
+        onOpenChange={(o: boolean) => !o && setSelectedPlate(null)}
+        vehicleIdOrPlate={selectedPlate}
+      />
 
       {/* PowerBI Visual Customization Modal */}
       <Dialog open={customizeOpen} onOpenChange={setCustomizeOpen}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <Sparkles className="h-5 w-5 text-amber-500" /> Customize PowerBI Workspace Visuals
+              <Sparkles className="h-5 w-5 text-amber-500" /> Customize Dashboard Visuals
             </DialogTitle>
             <DialogDescription>
-              Dynamically toggle panels, switch chart formats, or reset to default Bureau layout.
+              Toggle executive panels, reorder sections, or reset to default layout.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
-            {widgets.map((w, i) => (
+            {widgets.map((w: WidgetConfig, i: number) => (
               <div key={w.id} className="flex items-center justify-between p-2.5 rounded-lg border border-border bg-muted/30">
                 <div className="pr-3">
                   <p className="text-xs font-semibold">{w.title}</p>
@@ -1315,7 +1970,7 @@ export function BureauAnalyticsDashboard({
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <Target className="h-5 w-5 text-emerald-600" /> Add Dynamic Bureau KPI Card
+              <Target className="h-5 w-5 text-emerald-600" /> Add Dynamic Terminal KPI Card
             </DialogTitle>
             <DialogDescription>
               Pin any live terminal metric & target goal (for example: Megenagna Daily or Weekly Profit).
@@ -1342,12 +1997,12 @@ export function BureauAnalyticsDashboard({
 
             <div className="space-y-1.5">
               <label className="text-xs font-semibold">Metric / Measure</label>
-              <Select value={newKpiMetric} onValueChange={(v) => setNewKpiMetric(v as CustomMetricKey)}>
+              <Select value={newKpiMetric} onValueChange={(v: string) => setNewKpiMetric(v as CustomMetricKey)}>
                 <SelectTrigger className="text-xs">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {(Object.keys(METRIC_LABELS) as CustomMetricKey[]).map((key) => (
+                  {(Object.keys(METRIC_LABELS) as CustomMetricKey[]).map((key: CustomMetricKey) => (
                     <SelectItem key={key} value={key}>
                       {METRIC_LABELS[key].label} ({METRIC_LABELS[key].unit})
                     </SelectItem>
@@ -1360,7 +2015,7 @@ export function BureauAnalyticsDashboard({
               <label className="text-xs font-semibold">Card Title (Optional)</label>
               <Input
                 value={newKpiTitle}
-                onChange={(e) => setNewKpiTitle(e.target.value)}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setNewKpiTitle(e.target.value)}
                 placeholder="e.g. Megenagna Weekly Profit Target"
                 className="text-xs"
               />
@@ -1371,7 +2026,7 @@ export function BureauAnalyticsDashboard({
               <Input
                 type="number"
                 value={newKpiTarget}
-                onChange={(e) => setNewKpiTarget(e.target.value)}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setNewKpiTarget(e.target.value)}
                 placeholder="e.g. 50000"
                 className="text-xs"
               />

@@ -290,34 +290,76 @@ export class DashboardService {
     // Earliest window we need to load for both period comparison and terminal leaderboard (today/week)
     const minQueryStart = new Date(Math.min(prevRangeStart.getTime(), weekStart.getTime()));
 
-    const [terminals, vehicles, allDispatches, allViolations, allQueueEntries, alprEvents] = await Promise.all([
+    const [
+      terminals,
+      vehicles,
+      allDispatches,
+      allViolations,
+      allQueueEntries,
+      alprEvents,
+      activeAssignments,
+      cameras,
+    ] = await Promise.all([
       this.prisma.terminal.findMany({ orderBy: { name: 'asc' } }),
-      this.prisma.vehicle.findMany({ select: { id: true, type: true } }),
+      this.prisma.vehicle.findMany({ select: { id: true, type: true, groupId: true, plateNumber: true } }),
       this.prisma.dispatchRecord.findMany({
         where: { dispatchTime: { gte: minQueryStart, lte: rangeEnd } },
-        orderBy: { dispatchTime: 'asc' },
+        orderBy: { dispatchTime: 'desc' },
       }),
       this.prisma.violation.findMany({
         where: { reportedAt: { gte: minQueryStart, lte: rangeEnd } },
+        orderBy: { reportedAt: 'desc' },
       }),
       this.prisma.queueEntry.findMany({
         where: {
           OR: [
-            { status: { in: ['WAITING', 'LOADING', 'READY_TO_DEPART'] } },
-            { checkedInAt: { gte: rangeStart, lte: rangeEnd } },
+            { status: { in: ['WAITING', 'LOADING', 'READY_TO_DEPART', 'DETECTED_AT_EXIT'] } },
+            { checkedInAt: { gte: minQueryStart, lte: rangeEnd } },
           ],
         },
+        orderBy: { checkedInAt: 'desc' },
       }),
       this.prisma.recognitionEvent.findMany({
         where: {
           capturedAt: { gte: rangeStart, lte: rangeEnd },
           ...(filterTerminalId ? { terminalId: filterTerminalId } : {}),
         },
-        select: { id: true, processingResult: true, terminalId: true },
+        orderBy: { capturedAt: 'desc' },
+        select: { id: true, processingResult: true, terminalId: true, plateNumber: true, cameraType: true, capturedAt: true },
+      }),
+      this.prisma.weeklyAssignment.findMany({
+        where: { status: { in: ['PUBLISHED', 'LOCKED'] } },
+        select: { id: true, vehicleGroupId: true, originTerminalId: true, destinationTerminalId: true },
+      }),
+      this.prisma.cameraDevice.findMany({
+        include: { terminal: { select: { name: true, code: true } } },
+        orderBy: [{ terminalId: 'asc' }, { cameraType: 'asc' }],
       }),
     ]);
 
     const vehicleTypeMap = new Map<string, string>(vehicles.map((v) => [v.id, v.type]));
+    const terminalNameMap = new Map<string, string>(terminals.map((t) => [t.id, t.name]));
+
+    // Vehicles assigned to each terminal via active quarterly/weekly assignments
+    const vehiclesByGroup = new Map<string, string[]>();
+    for (const v of vehicles) {
+      const list = vehiclesByGroup.get(v.groupId) || [];
+      list.push(v.id);
+      vehiclesByGroup.set(v.groupId, list);
+    }
+    const assignedVehiclesByTerminal = new Map<string, Set<string>>();
+    for (const a of activeAssignments) {
+      const vIds = vehiclesByGroup.get(a.vehicleGroupId) || [];
+      for (const termKey of [a.originTerminalId, a.destinationTerminalId]) {
+        if (!termKey) continue;
+        const set = assignedVehiclesByTerminal.get(termKey) || new Set<string>();
+        vIds.forEach((vid) => set.add(vid));
+        assignedVehiclesByTerminal.set(termKey, set);
+      }
+    }
+    const selectedAssignedVehicles = filterTerminalId
+      ? assignedVehiclesByTerminal.get(filterTerminalId) || new Set<string>()
+      : new Set<string>(Array.from(assignedVehiclesByTerminal.values()).flatMap((s) => Array.from(s)));
 
     // Helper predicate applying optional vehicleType & paymentStatus filters
     const matchesVehicleAndPayment = (d: any) => {
@@ -527,12 +569,40 @@ export class DashboardService {
         const collectionRatePct = tDispatchRev > 0 ? Number(((tPaidRev / tDispatchRev) * 100).toFixed(1)) : 100;
 
         const tWaiting = allQueueEntries.filter(
-          (q) => q.terminalId === t.id && ['WAITING', 'LOADING', 'READY_TO_DEPART'].includes(q.status),
+          (q) => q.terminalId === t.id && ['WAITING', 'LOADING', 'READY_TO_DEPART', 'DETECTED_AT_EXIT'].includes(q.status),
         ).length;
+        const tLoading = allQueueEntries.filter(
+          (q) => q.terminalId === t.id && q.status === 'LOADING',
+        ).length;
+        const tAssignedCount = (assignedVehiclesByTerminal.get(t.id) || new Set<string>()).size;
+        const tPresentSet = new Set<string>([
+          ...allQueueEntries
+            .filter((q) => q.terminalId === t.id && ['WAITING', 'LOADING', 'READY_TO_DEPART', 'DETECTED_AT_EXIT'].includes(q.status))
+            .map((q) => q.vehicleId),
+          ...tTodayDispatches.map((d) => d.vehicleId),
+        ]);
+
+        let tWaitSum = 0;
+        let tWaitCount = 0;
+        for (const d of tPeriodDispatches) {
+          if (d.entryTime && d.dispatchOutTime) {
+            const m = (d.dispatchOutTime.getTime() - d.entryTime.getTime()) / 60000;
+            if (m >= 0 && m < 720) {
+              tWaitSum += m;
+              tWaitCount++;
+            }
+          }
+        }
+        const avgWaitMinutes = tWaitCount > 0 ? Math.round(tWaitSum / tWaitCount) : 0;
+
         const utilPct = t.capacity > 0 ? Math.min(100, Math.round((tWaiting / t.capacity) * 100)) : 0;
 
         const tOps = tPeriodDispatches.length + tPeriodViolations.length;
         const tCompliance = tOps > 0 ? Number(((tPeriodDispatches.length / tOps) * 100).toFixed(1)) : 100;
+        const operationalState: 'Normal' | 'Watch' =
+          tCompliance < 90 || utilPct >= 80 || tPeriodViolations.filter((v) => v.status === 'OPEN' || v.status === 'PENALTY_APPLIED').length >= 5
+            ? 'Watch'
+            : 'Normal';
         const sharePct =
           totalBureauProfitAllTerminals > 0
             ? Number(((profitPeriod / totalBureauProfitAllTerminals) * 100).toFixed(1))
@@ -543,7 +613,10 @@ export class DashboardService {
           terminalName: t.name,
           code: t.code,
           status: t.status,
+          operationalState,
           capacity: t.capacity,
+          assignedVehicles: tAssignedCount,
+          presentVehicles: tPresentSet.size,
           profitToday,
           profitWeek,
           profitPeriod,
@@ -555,6 +628,8 @@ export class DashboardService {
           dispatchesWeek: tWeekDispatches.length,
           dispatchesPeriod: tPeriodDispatches.length,
           currentWaiting: tWaiting,
+          loadingCount: tLoading,
+          avgWaitMinutes,
           utilizationPct: utilPct,
           violationsCount: tPeriodViolations.length,
           complianceRatePct: tCompliance,
@@ -644,7 +719,7 @@ export class DashboardService {
       }
     }
 
-    // 8. Violations by Type
+    // 8. Violations by Type & Recent Violations List (Policy: violation logged, service remains allowed)
     const vTypeViolationMap = new Map<string, { type: string; count: number; penaltyAmount: number }>();
     for (const v of periodViolations) {
       const cur = vTypeViolationMap.get(v.type) || { type: v.type, count: 0, penaltyAmount: 0 };
@@ -653,6 +728,103 @@ export class DashboardService {
       vTypeViolationMap.set(v.type, cur);
     }
     const violationsByType = Array.from(vTypeViolationMap.values()).sort((a, b) => b.count - a.count);
+
+    const recentViolationsList = periodViolations.slice(0, 10).map((v) => ({
+      id: v.id,
+      reportedAt: v.reportedAt.toISOString(),
+      time: v.reportedAt.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false }),
+      terminalId: v.terminalId || '',
+      terminalName: (v.terminalId && terminalNameMap.get(v.terminalId)) || 'Unknown',
+      plateNumber: v.plateNumber,
+      type: v.type,
+      severity: v.severity,
+      status: v.status,
+      penaltyAmount: v.penaltyAmount || v.totalAmountDue || 0,
+      serviceAllowed: true,
+      description: v.description,
+    }));
+
+    // 9. Cameras Overview & Health
+    const scopedCameras = cameras.filter((c) => matchesTerminal(c.terminalId));
+    const camerasOnline = scopedCameras.filter((c) => c.status === 'ACTIVE').length;
+    const camerasOffline = scopedCameras.filter((c) => c.status !== 'ACTIVE').length;
+    const cameraFeeds = scopedCameras.slice(0, 8).map((c) => ({
+      id: c.id,
+      name: c.name,
+      code: c.code,
+      terminalId: c.terminalId,
+      terminalName: c.terminal?.name || terminalNameMap.get(c.terminalId) || '',
+      gateName: c.gateName,
+      cameraType: c.cameraType,
+      sourceType: c.sourceType,
+      status: c.status,
+      lastHeartbeat: c.lastHeartbeat ? c.lastHeartbeat.toISOString() : null,
+    }));
+
+    // 10. Present Taxis & Today Revenue Metrics
+    const presentVehiclesSet = new Set<string>([
+      ...activeQueueEntries.map((q) => q.vehicleId),
+      ...allDispatches
+        .filter((d) => d.dispatchTime >= todayStart && matchesTerminal(d.originTerminalId) && matchesVehicleAndPayment(d))
+        .map((d) => d.vehicleId),
+    ]);
+    const todayDispatchesScoped = allDispatches.filter(
+      (d) => d.dispatchTime >= todayStart && matchesTerminal(d.originTerminalId) && matchesVehicleAndPayment(d),
+    );
+    const todayExitRevenue = Number(
+      todayDispatchesScoped.reduce((sum, d) => sum + (d.feeAmount || 0), 0).toFixed(2),
+    );
+
+    // 11. Live Operational Activity Feed
+    const activityItems: Array<{
+      id: string;
+      timestamp: string;
+      time: string;
+      title: string;
+      detail: string;
+      category: 'ENTRY' | 'DISPATCH' | 'VIOLATION' | 'PAYMENT';
+      plateNumber?: string;
+    }> = [];
+
+    for (const d of periodDispatches.slice(0, 6)) {
+      activityItems.push({
+        id: `disp-${d.id}`,
+        timestamp: d.dispatchTime.toISOString(),
+        time: d.dispatchTime.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false }),
+        title: d.paymentStatus === 'PAID' ? 'Exit dispatch & fee settled' : 'Dispatch recorded (pending fee)',
+        detail: `${d.plateNumber} dispatched from ${d.originTerminalName} → ${d.destinationTerminalName} (${d.feeAmount} ETB)`,
+        category: d.paymentStatus === 'PAID' ? 'PAYMENT' : 'DISPATCH',
+        plateNumber: d.plateNumber,
+      });
+    }
+    for (const v of periodViolations.slice(0, 6)) {
+      const tName = (v.terminalId && terminalNameMap.get(v.terminalId)) || 'Terminal';
+      activityItems.push({
+        id: `viol-${v.id}`,
+        timestamp: v.reportedAt.toISOString(),
+        time: v.reportedAt.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false }),
+        title: `Violation: ${v.type.replace(/_/g, ' ')}`,
+        detail: `${v.plateNumber} at ${tName} · Service remains allowed`,
+        category: 'VIOLATION',
+        plateNumber: v.plateNumber,
+      });
+    }
+    for (const ev of alprEvents.slice(0, 6)) {
+      const tName = terminalNameMap.get(ev.terminalId) || 'Terminal';
+      activityItems.push({
+        id: `alpr-${ev.id}`,
+        timestamp: ev.capturedAt.toISOString(),
+        time: ev.capturedAt.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false }),
+        title: `${ev.cameraType === 'EXIT' ? 'Exit' : 'Entry'} gate detected`,
+        detail: `Plate ${ev.plateNumber} scanned at ${tName} (${ev.processingResult})`,
+        category: 'ENTRY',
+        plateNumber: ev.plateNumber,
+      });
+    }
+    activityItems.sort((a, b) => (a.timestamp < b.timestamp ? 1 : -1));
+    const recentActivity = activityItems.slice(0, 12);
+
+    const pendingCount = periodDispatches.filter((d) => d.paymentStatus !== 'PAID').length;
 
     return {
       filters: {
@@ -675,6 +847,10 @@ export class DashboardService {
         penaltyRevenue: Number(penaltyRevenue.toFixed(2)),
         collectionRatePct: dispatchRevenue > 0 ? Number(((paidRevenue / dispatchRevenue) * 100).toFixed(1)) : 100,
         totalDispatches: periodDispatches.length,
+        todayDispatchesCount: todayDispatchesScoped.length,
+        todayExitRevenue,
+        assignedTaxisCount: selectedAssignedVehicles.size,
+        presentTaxisCount: presentVehiclesSet.size,
         avgFeePerDispatch:
           periodDispatches.length > 0 ? Number((dispatchRevenue / periodDispatches.length).toFixed(2)) : 0,
         activeQueueCount: activeQueueEntries.length,
@@ -687,6 +863,11 @@ export class DashboardService {
         alprAcceptanceRate,
         avgTurnaroundMinutes,
         growthVsPreviousPct,
+        camerasTotal: scopedCameras.length,
+        camerasOnline,
+        camerasOffline,
+        pendingPaymentsCount: pendingCount,
+        alertsCount: openViolationsCount + pendingCount + camerasOffline,
       },
       timeSeries,
       terminalBreakdown,
@@ -696,6 +877,9 @@ export class DashboardService {
       dispatcherLeaderboard,
       peakHours: hourBuckets,
       violationsByType,
+      recentViolations: recentViolationsList,
+      cameras: cameraFeeds,
+      recentActivity,
     };
   }
 
