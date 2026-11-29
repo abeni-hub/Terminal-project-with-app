@@ -18,6 +18,20 @@ import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuCheckboxItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubTrigger,
+  DropdownMenuSubContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+} from '@/components/ui/dropdown-menu';
 import { LoadingSkeleton, ErrorState } from '@/src/components/states';
 import { VehicleHistoryModal } from '@/src/features/vehicles/components/VehicleHistoryModal';
 import {
@@ -27,6 +41,7 @@ import {
   BarChart3, LineChart as LineChartIcon, PieChart as PieChartIcon,
   Table as TableIcon, RotateCcw, Target, Users, ShieldCheck, Filter, X,
   Eye, EyeOff, Sparkles, Activity, Bell, Camera, ListOrdered, ShieldAlert,
+  ChevronDown, MoreVertical,
 } from 'lucide-react';
 import {
   AreaChart, Area, BarChart, Bar, LineChart, Line, PieChart, Pie, Cell,
@@ -92,14 +107,14 @@ interface CustomKpiCard {
 
 const DEFAULT_WIDGETS: WidgetConfig[] = [
   { id: 'kpi_summary', title: 'Executive KPI Strip', description: 'Assigned taxis, presence, waiting queue, dispatches, violations & exit revenue', visible: true, span: 'full', chartType: 'table', allowedTypes: ['table'] },
-  { id: 'custom_kpis', title: 'Custom PowerBI KPI Pins', description: 'User-defined terminal targets & daily/weekly profit pins', visible: true, span: 'full', chartType: 'table', allowedTypes: ['table'] },
   { id: 'terminal_overview', title: 'Terminal Overview', description: 'Assigned, present, compliance, queue, dispatches & Watch/Normal state', visible: true, span: 'half', chartType: 'table', allowedTypes: ['table', 'bar'] },
   { id: 'arrivals_dispatch', title: 'Real-Time Arrivals & Dispatch', description: 'Check-ins vs departures over selected window', visible: true, span: 'half', chartType: 'bar', allowedTypes: ['bar', 'area', 'line'] },
   { id: 'compliance_violations_payments', title: 'Compliance Ring, Violation Summary & Exit Payments', description: 'Quarterly assignment compliance target (>=90%), violations summary & exit fees', visible: true, span: 'full', chartType: 'table', allowedTypes: ['table'] },
   { id: 'queue_and_cameras', title: 'Queue & Dispatch by Terminal + Entrance/Exit Cameras', description: 'Live bay load, wait time & entrance/exit ALPR camera status', visible: true, span: 'full', chartType: 'table', allowedTypes: ['table'] },
   { id: 'violations_and_activity', title: 'Recent Violations & Live Activity Feed', description: 'Latest compliance events (Service Allowed) & chronological terminal stream', visible: true, span: 'full', chartType: 'table', allowedTypes: ['table'] },
-  { id: 'terminal_leaderboard', title: 'Terminal Profit Matrix (Daily & Weekly)', description: 'Daily vs weekly profit comparison (click any terminal to cross-filter)', visible: true, span: 'half', chartType: 'bar', allowedTypes: ['bar', 'table'] },
-  { id: 'profit_trend', title: 'Profit & Revenue Trend', description: 'Dispatch fee profit vs violation penalty fines over time', visible: true, span: 'half', chartType: 'area', allowedTypes: ['area', 'bar', 'line'] },
+  { id: 'custom_kpis', title: 'Custom PowerBI KPI Pins', description: 'User-defined terminal targets & daily/weekly profit pins', visible: false, span: 'full', chartType: 'table', allowedTypes: ['table'] },
+  { id: 'terminal_leaderboard', title: 'Terminal Profit Matrix (Daily & Weekly)', description: 'Daily vs weekly profit comparison (click any terminal to cross-filter)', visible: false, span: 'half', chartType: 'bar', allowedTypes: ['bar', 'table'] },
+  { id: 'profit_trend', title: 'Profit & Revenue Trend', description: 'Dispatch fee profit vs violation penalty fines over time', visible: false, span: 'half', chartType: 'area', allowedTypes: ['area', 'bar', 'line'] },
   { id: 'route_performance', title: 'Route Corridor Profitability', description: 'Top origin-destination routes ranked by revenue & trips', visible: false, span: 'half', chartType: 'bar', allowedTypes: ['bar', 'table'] },
   { id: 'peak_hours', title: 'Peak Hours Operational Load', description: '24-hour check-ins vs dispatches profile', visible: false, span: 'half', chartType: 'area', allowedTypes: ['area', 'bar', 'line'] },
   { id: 'fleet_payment', title: 'Fleet Type & Payment Collection Mix', description: 'Revenue split by vehicle type and payment status', visible: false, span: 'half', chartType: 'pie', allowedTypes: ['pie', 'bar'] },
@@ -121,7 +136,7 @@ const METRIC_LABELS: Record<CustomMetricKey, { label: string; unit: string }> = 
   currentWaiting: { label: 'Live Vehicles Waiting', unit: 'Vehicles' },
 };
 
-const STORAGE_WIDGETS_KEY = 'aato_bureau_bi_widgets_v2';
+const STORAGE_WIDGETS_KEY = 'aato_bureau_bi_widgets_v3';
 const STORAGE_KPIS_KEY = 'aato_bureau_bi_custom_kpis_v1';
 
 const fmtMoney = (n: number) =>
@@ -284,6 +299,7 @@ export function BureauAnalyticsDashboard({
       unit: meta.unit,
     };
     persistKpis([...customKpis, card]);
+    persistWidgets(widgets.map((w: WidgetConfig) => (w.id === 'custom_kpis' ? { ...w, visible: true } : w)));
     setNewKpiTitle('');
     setKpiModalOpen(false);
   };
@@ -298,6 +314,7 @@ export function BureauAnalyticsDashboard({
       unit: 'ETB',
     };
     persistKpis([...customKpis, newCard]);
+    persistWidgets(widgets.map((w: WidgetConfig) => (w.id === 'custom_kpis' ? { ...w, visible: true } : w)));
   };
 
   const removeCustomKpi = (id: string) => {
@@ -462,39 +479,115 @@ export function BureauAnalyticsDashboard({
   };
 
   return (
-    <div className="space-y-5">
-      {/* Executive Command Header (City Transport Authority Bar) */}
-      <div className="rounded-xl border border-slate-800/80 bg-gradient-to-r from-[#071321] via-[#0d2038] to-[#102744] text-slate-100 p-4 shadow-lg">
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <div className="h-9 w-9 rounded-lg bg-sky-500/15 border border-sky-400/30 flex items-center justify-center text-amber-400">
-                <Bus className="h-5 w-5" />
+    <div className="space-y-4">
+      {/* Compact Executive Command Header (Clean Dropdowns, Zero Side-by-Side Clutter) */}
+      <div className="rounded-xl border border-slate-800/80 bg-gradient-to-r from-[#071321] via-[#0d2038] to-[#102744] text-slate-100 px-4 py-3 shadow-lg">
+        <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+          <div className="flex items-center gap-3">
+            <div className="h-9 w-9 rounded-lg bg-sky-500/15 border border-sky-400/30 flex items-center justify-center text-amber-400 shrink-0">
+              <Bus className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-lg font-bold tracking-tight text-white">Taxi Terminal Dashboard</h1>
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 px-2 py-0.5 text-[10px] font-bold text-emerald-400">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  LIVE
+                </span>
+                <span className="text-xs font-mono text-slate-300/80">{clockText || '--:--:--'}</span>
               </div>
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <h1 className="text-xl font-bold tracking-tight text-white">Taxi Terminal Dashboard</h1>
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 px-2.5 py-0.5 text-[11px] font-bold text-emerald-400">
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                    LIVE
-                  </span>
-                  <Badge variant="outline" className="border-sky-400/30 text-sky-300 font-mono text-[11px]">
-                    {data.filters.terminalName}
-                  </Badge>
-                </div>
-                <p className="text-xs text-slate-300/80 mt-0.5">
-                  City Transport Authority · Live Terminal Oversight · {clockText || '--:--:--'}
-                </p>
-              </div>
+              <p className="text-[11px] text-slate-300/75">
+                City Transport Authority · {data.filters.terminalName}
+                {(vehicleType !== 'ALL' || paymentStatus !== 'ALL') &&
+                  ` · ${[vehicleType !== 'ALL' ? vehicleType : null, paymentStatus !== 'ALL' ? paymentStatus : null].filter(Boolean).join(' / ')}`}
+              </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Terminal Selector Dropdown */}
+            <Select value={terminalId} onValueChange={setTerminalId}>
+              <SelectTrigger className="h-8 w-[195px] text-xs bg-[#10243b] border-slate-700 text-slate-100">
+                <div className="flex items-center gap-1.5 truncate">
+                  <Building2 className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+                  <SelectValue placeholder="All Terminals" />
+                </div>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="ALL">All Terminals ({data.filters.terminals.length})</SelectItem>
+                {data.terminalBreakdown.map((t: TerminalBreakdownItem) => (
+                  <SelectItem key={t.terminalId} value={t.terminalId}>
+                    {t.terminalName} · {fmtMoney(t.profitToday)} ETB
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            {/* Period Selector Dropdown */}
+            <Select value={period} onValueChange={(v: string) => setPeriod(v as any)}>
+              <SelectTrigger className="h-8 w-[145px] text-xs bg-[#10243b] border-slate-700 text-slate-100">
+                <SelectValue placeholder="Period" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="today">Today</SelectItem>
+                <SelectItem value="weekly">Last 7 Days</SelectItem>
+                <SelectItem value="monthly">Last 30 Days</SelectItem>
+                <SelectItem value="quarterly">Current Quarter</SelectItem>
+                <SelectItem value="custom">Custom Dates</SelectItem>
+              </SelectContent>
+            </Select>
+
+            {/* Secondary Filters Dropdown (Vehicle Type & Payment Status) */}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className={`h-8 text-xs bg-[#10243b] border-slate-700 text-slate-100 hover:bg-[#18375a] ${
+                    vehicleType !== 'ALL' || paymentStatus !== 'ALL' ? 'border-sky-400 text-sky-300' : ''
+                  }`}
+                >
+                  <Filter className="mr-1.5 h-3.5 w-3.5 text-sky-400" />
+                  Filters
+                  {(vehicleType !== 'ALL' || paymentStatus !== 'ALL') && (
+                    <span className="ml-1.5 px-1 rounded bg-sky-500/20 text-sky-300 text-[10px]">Active</span>
+                  )}
+                  <ChevronDown className="ml-1 h-3 w-3 opacity-70" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-52">
+                <DropdownMenuLabel className="text-xs">Vehicle Type</DropdownMenuLabel>
+                <DropdownMenuRadioGroup value={vehicleType} onValueChange={setVehicleType}>
+                  {['ALL', 'BUS', 'MINIBUS', 'COASTER', 'TRUCK'].map((vt: string) => (
+                    <DropdownMenuRadioItem key={vt} value={vt} className="text-xs">
+                      {vt === 'ALL' ? 'All Vehicle Types' : vt}
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel className="text-xs">Payment Status</DropdownMenuLabel>
+                <DropdownMenuRadioGroup value={paymentStatus} onValueChange={setPaymentStatus}>
+                  <DropdownMenuRadioItem value="ALL" className="text-xs">All Payments</DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="PAID" className="text-xs">PAID Only</DropdownMenuRadioItem>
+                  <DropdownMenuRadioItem value="PENDING" className="text-xs">PENDING Only</DropdownMenuRadioItem>
+                </DropdownMenuRadioGroup>
+                {(terminalId !== 'ALL' || period !== 'today' || vehicleType !== 'ALL' || paymentStatus !== 'ALL') && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem onClick={resetSlicers} className="text-xs text-rose-500 cursor-pointer">
+                      <RotateCcw className="mr-2 h-3.5 w-3.5" /> Reset All Filters
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+
+            {/* Alerts Modal Trigger */}
             <Button
               variant="outline"
               size="sm"
               onClick={() => setAlertsOpen(true)}
-              className="text-xs bg-[#10243b] border-slate-700 text-slate-100 hover:bg-[#18375a]"
+              className="h-8 text-xs bg-[#10243b] border-slate-700 text-slate-100 hover:bg-[#18375a]"
             >
               <Bell className="mr-1.5 h-3.5 w-3.5 text-amber-400" />
               Alerts
@@ -503,187 +596,67 @@ export function BureauAnalyticsDashboard({
               </span>
             </Button>
 
+            {/* Refresh */}
             <Button
               variant="outline"
               size="sm"
-              onClick={() => setAutoRefresh((v: boolean) => !v)}
-              className={`text-xs ${autoRefresh ? 'bg-emerald-600/20 border-emerald-500/40 text-emerald-300 hover:bg-emerald-600/30' : 'bg-[#10243b] border-slate-700 text-slate-300'}`}
+              onClick={() => refetch()}
+              className="h-8 text-xs bg-[#10243b] border-slate-700 text-slate-100 hover:bg-[#18375a]"
             >
               <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${isFetching ? 'animate-spin' : ''}`} />
-              {autoRefresh ? 'Live 15s' : 'Paused'}
+              Refresh
             </Button>
 
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setEditMode((v: boolean) => !v)}
-              className={`text-xs bg-[#10243b] border-slate-700 text-slate-100 hover:bg-[#18375a] ${editMode ? 'border-sky-400 text-sky-300' : ''}`}
-            >
-              <SlidersHorizontal className="mr-1.5 h-3.5 w-3.5" />
-              {editMode ? 'Done Editing' : 'Edit Layout'}
-            </Button>
-
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setCustomizeOpen(true)}
-              className="text-xs bg-[#10243b] border-slate-700 text-slate-100 hover:bg-[#18375a]"
-            >
-              <Sparkles className="mr-1.5 h-3.5 w-3.5 text-amber-400" />
-              Visuals ({visibleWidgets.length}/{widgets.length})
-            </Button>
-
-            <Button
-              size="sm"
-              onClick={() => setKpiModalOpen(true)}
-              className="text-xs bg-emerald-600 hover:bg-emerald-500 text-white"
-            >
-              <Plus className="mr-1.5 h-3.5 w-3.5" />
-              Add KPI Card
-            </Button>
-
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleExportCsv}
-              className="text-xs bg-[#10243b] border-slate-700 text-slate-100 hover:bg-[#18375a]"
-            >
-              <Download className="mr-1.5 h-3.5 w-3.5" />
-              CSV
-            </Button>
+            {/* Compact PowerBI & Tools Dropdown */}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-8 text-xs bg-[#10243b] border-slate-700 text-slate-100 hover:bg-[#18375a]"
+                >
+                  <SlidersHorizontal className="mr-1.5 h-3.5 w-3.5 text-emerald-400" />
+                  Tools
+                  <ChevronDown className="ml-1 h-3 w-3 opacity-70" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-56">
+                <DropdownMenuLabel className="text-xs">Dashboard Tools</DropdownMenuLabel>
+                <DropdownMenuItem onClick={() => setKpiModalOpen(true)} className="text-xs cursor-pointer">
+                  <Plus className="mr-2 h-3.5 w-3.5 text-emerald-500" /> Add Custom KPI Card
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setCustomizeOpen(true)} className="text-xs cursor-pointer">
+                  <Sparkles className="mr-2 h-3.5 w-3.5 text-amber-500" /> Visuals & Panels ({visibleWidgets.length}/{widgets.length})
+                </DropdownMenuItem>
+                <DropdownMenuCheckboxItem
+                  checked={editMode}
+                  onCheckedChange={(checked: boolean) => setEditMode(Boolean(checked))}
+                  className="text-xs cursor-pointer"
+                >
+                  Edit Panel Layout
+                </DropdownMenuCheckboxItem>
+                <DropdownMenuCheckboxItem
+                  checked={autoRefresh}
+                  onCheckedChange={(checked: boolean) => setAutoRefresh(Boolean(checked))}
+                  className="text-xs cursor-pointer"
+                >
+                  Auto-Refresh Every 15s
+                </DropdownMenuCheckboxItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={handleExportCsv} className="text-xs cursor-pointer">
+                  <Download className="mr-2 h-3.5 w-3.5 text-sky-500" /> Export Terminal CSV
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </div>
 
-        {/* Slicers & Quick Focus Row */}
-        <div className="mt-3 pt-3 border-t border-slate-700/70 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="flex items-center gap-1.5 min-w-[200px]">
-              <Building2 className="h-4 w-4 text-sky-400 shrink-0" />
-              <Select value={terminalId} onValueChange={setTerminalId}>
-                <SelectTrigger className="h-8 text-xs bg-[#10243b] border-slate-700 text-slate-100">
-                  <SelectValue placeholder="All Terminals" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="ALL">All Terminals ({data.filters.terminals.length})</SelectItem>
-                  {data.filters.terminals.map((t: TerminalOption) => (
-                    <SelectItem key={t.id} value={t.id}>
-                      {t.name} ({t.code})
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="flex items-center rounded-md border border-slate-700 bg-[#0b1b2e] p-0.5 text-xs">
-              {(
-                [
-                  { id: 'today', label: 'Today' },
-                  { id: 'weekly', label: 'Last 7 Days' },
-                  { id: 'monthly', label: 'Last 30 Days' },
-                  { id: 'quarterly', label: 'Current Quarter' },
-                  { id: 'custom', label: 'Custom' },
-                ] as const
-              ).map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => setPeriod(p.id)}
-                  className={`px-2.5 py-1 rounded font-medium transition-all ${
-                    period === p.id
-                      ? 'bg-sky-600 text-white shadow-sm'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-
-            {period === 'custom' && (
-              <div className="flex items-center gap-1.5">
-                <Input type="date" value={startDate} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setStartDate(e.target.value)} className="h-8 w-36 text-xs bg-[#10243b] border-slate-700 text-slate-100" />
-                <span className="text-xs text-slate-400">to</span>
-                <Input type="date" value={endDate} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setEndDate(e.target.value)} className="h-8 w-36 text-xs bg-[#10243b] border-slate-700 text-slate-100" />
-              </div>
-            )}
-
-            <div className="w-36">
-              <Select value={vehicleType} onValueChange={setVehicleType}>
-                <SelectTrigger className="h-8 text-xs bg-[#10243b] border-slate-700 text-slate-100">
-                  <SelectValue placeholder="Vehicle Type" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="ALL">All Vehicle Types</SelectItem>
-                  <SelectItem value="BUS">BUS</SelectItem>
-                  <SelectItem value="MINIBUS">MINIBUS</SelectItem>
-                  <SelectItem value="COASTER">COASTER</SelectItem>
-                  <SelectItem value="TRUCK">TRUCK</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="w-36">
-              <Select value={paymentStatus} onValueChange={setPaymentStatus}>
-                <SelectTrigger className="h-8 text-xs bg-[#10243b] border-slate-700 text-slate-100">
-                  <SelectValue placeholder="Payment Status" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="ALL">All Payments</SelectItem>
-                  <SelectItem value="PAID">PAID Only</SelectItem>
-                  <SelectItem value="PENDING">PENDING Only</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
-            {(terminalId !== 'ALL' || period !== 'today' || vehicleType !== 'ALL' || paymentStatus !== 'ALL') && (
-              <Button variant="ghost" size="sm" onClick={resetSlicers} className="h-8 text-xs text-slate-300 hover:text-white hover:bg-slate-800">
-                <RotateCcw className="mr-1 h-3.5 w-3.5" /> Reset
-              </Button>
-            )}
-          </div>
-
-          <Button variant="ghost" size="sm" onClick={() => refetch()} className="h-8 text-xs text-sky-300 hover:text-white hover:bg-slate-800">
-            <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${isFetching ? 'animate-spin' : ''}`} /> Refresh
-          </Button>
-        </div>
-
-        {/* Quick Terminal Focus Pills */}
-        {data.terminalBreakdown.length > 0 && (
-          <div className="mt-2.5 pt-2.5 border-t border-slate-800 flex flex-wrap items-center gap-1.5 text-xs">
-            <span className="text-[11px] font-medium text-slate-400 flex items-center gap-1 mr-1">
-              <Filter className="h-3 w-3" /> Quick Focus:
-            </span>
-            <button
-              type="button"
-              onClick={() => setTerminalId('ALL')}
-              className={`px-2.5 py-0.5 rounded-full border text-[11px] font-medium transition-colors ${
-                terminalId === 'ALL'
-                  ? 'bg-sky-600 text-white border-sky-500'
-                  : 'bg-[#10243b] text-slate-300 hover:text-white border-slate-700'
-              }`}
-            >
-              All Terminals
-            </button>
-            {data.terminalBreakdown.map((t: TerminalBreakdownItem) => {
-              const active = terminalId === t.terminalId;
-              return (
-                <button
-                  key={t.terminalId}
-                  type="button"
-                  onClick={() => setTerminalId(active ? 'ALL' : t.terminalId)}
-                  className={`px-2.5 py-0.5 rounded-full border text-[11px] font-medium transition-colors flex items-center gap-1.5 ${
-                    active
-                      ? 'bg-emerald-600 text-white border-emerald-500 shadow-sm'
-                      : 'bg-[#10243b] text-slate-200 hover:bg-[#173352] border-slate-700'
-                  }`}
-                >
-                  <span>{t.terminalName}</span>
-                  <span className={`font-mono text-[10px] ${active ? 'text-emerald-100' : 'text-emerald-400 font-semibold'}`}>
-                    {fmtMoney(t.profitToday)} ETB
-                  </span>
-                </button>
-              );
-            })}
+        {period === 'custom' && (
+          <div className="mt-2.5 pt-2.5 border-t border-slate-800 flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-slate-300">Custom Range:</span>
+            <Input type="date" value={startDate} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setStartDate(e.target.value)} className="h-7 w-36 text-xs bg-[#10243b] border-slate-700 text-slate-100" />
+            <span className="text-slate-400">to</span>
+            <Input type="date" value={endDate} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setEndDate(e.target.value)} className="h-7 w-36 text-xs bg-[#10243b] border-slate-700 text-slate-100" />
           </div>
         )}
       </div>
@@ -994,7 +967,7 @@ export function BureauAnalyticsDashboard({
             );
           }
 
-          // 4. REAL-TIME ARRIVALS & DISPATCH (Dual Blue/Green Chart from Prototype)
+          // 4. REAL-TIME ARRIVALS & DISPATCH (Dual Blue/Green Gradient Bar Chart from Prototype)
           if (w.id === 'arrivals_dispatch') {
             return (
               <Card key={w.id} className={spanClass}>
@@ -1005,7 +978,15 @@ export function BureauAnalyticsDashboard({
                     </CardTitle>
                     <CardDescription className="text-xs">{w.description}</CardDescription>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-3">
+                    <div className="hidden sm:flex items-center gap-3 text-xs text-muted-foreground">
+                      <span className="flex items-center gap-1.5">
+                        <span className="h-2 w-2 rounded-full bg-[#37a8f8]" /> Arrivals
+                      </span>
+                      <span className="flex items-center gap-1.5">
+                        <span className="h-2 w-2 rounded-full bg-[#22c777]" /> Dispatch
+                      </span>
+                    </div>
                     {renderChartSwitcher(w)}
                     {renderEditControls(w, idx)}
                   </div>
@@ -1014,33 +995,40 @@ export function BureauAnalyticsDashboard({
                   <ResponsiveContainer width="100%" height={265}>
                     {w.chartType === 'area' ? (
                       <AreaChart data={data.timeSeries}>
-                        <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                        <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
                         <XAxis dataKey="label" fontSize={11} stroke="hsl(var(--muted-foreground))" />
-                        <YAxis fontSize={11} stroke="hsl(var(--muted-foreground))" />
+                        <YAxis fontSize={11} stroke="hsl(var(--muted-foreground))" allowDecimals={false} />
                         <Tooltip contentStyle={{ background: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: 8, fontSize: 12 }} />
-                        <Legend wrapperStyle={{ fontSize: 12 }} />
-                        <Area type="monotone" dataKey="checkIns" name="Arrivals (Check-Ins)" stroke="#37a8f8" fill="#37a8f8" fillOpacity={0.22} strokeWidth={2} />
-                        <Area type="monotone" dataKey="dispatches" name="Dispatches Out" stroke="#22c777" fill="#22c777" fillOpacity={0.22} strokeWidth={2} />
+                        <Area type="monotone" dataKey="checkIns" name="Arrivals" stroke="#37a8f8" fill="#37a8f8" fillOpacity={0.22} strokeWidth={2} />
+                        <Area type="monotone" dataKey="dispatches" name="Dispatch" stroke="#22c777" fill="#22c777" fillOpacity={0.22} strokeWidth={2} />
                       </AreaChart>
                     ) : w.chartType === 'line' ? (
                       <LineChart data={data.timeSeries}>
-                        <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                        <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
                         <XAxis dataKey="label" fontSize={11} stroke="hsl(var(--muted-foreground))" />
-                        <YAxis fontSize={11} stroke="hsl(var(--muted-foreground))" />
+                        <YAxis fontSize={11} stroke="hsl(var(--muted-foreground))" allowDecimals={false} />
                         <Tooltip contentStyle={{ background: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: 8, fontSize: 12 }} />
-                        <Legend wrapperStyle={{ fontSize: 12 }} />
-                        <Line type="monotone" dataKey="checkIns" name="Arrivals (Check-Ins)" stroke="#37a8f8" strokeWidth={2.5} dot={{ r: 3 }} />
-                        <Line type="monotone" dataKey="dispatches" name="Dispatches Out" stroke="#22c777" strokeWidth={2.5} dot={{ r: 3 }} />
+                        <Line type="monotone" dataKey="checkIns" name="Arrivals" stroke="#37a8f8" strokeWidth={2.5} dot={{ r: 3 }} />
+                        <Line type="monotone" dataKey="dispatches" name="Dispatch" stroke="#22c777" strokeWidth={2.5} dot={{ r: 3 }} />
                       </LineChart>
                     ) : (
-                      <BarChart data={data.timeSeries}>
-                        <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
-                        <XAxis dataKey="label" fontSize={11} stroke="hsl(var(--muted-foreground))" />
-                        <YAxis fontSize={11} stroke="hsl(var(--muted-foreground))" />
+                      <BarChart data={data.timeSeries} barGap={3} barCategoryGap="20%">
+                        <defs>
+                          <linearGradient id="arrivalsBarGrad" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor="#36aaff" />
+                            <stop offset="100%" stopColor="#1675ba" />
+                          </linearGradient>
+                          <linearGradient id="dispatchBarGrad" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor="#23cf7b" />
+                            <stop offset="100%" stopColor="#0d8258" />
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} opacity={0.4} />
+                        <XAxis dataKey="label" fontSize={10} stroke="hsl(var(--muted-foreground))" tickLine={false} interval={period === 'today' ? 2 : 'preserveStartEnd'} />
+                        <YAxis fontSize={11} stroke="hsl(var(--muted-foreground))" tickLine={false} axisLine={false} allowDecimals={false} />
                         <Tooltip contentStyle={{ background: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: 8, fontSize: 12 }} />
-                        <Legend wrapperStyle={{ fontSize: 12 }} />
-                        <Bar dataKey="checkIns" name="Arrivals" fill="#37a8f8" radius={[4, 4, 0, 0]} />
-                        <Bar dataKey="dispatches" name="Dispatch" fill="#22c777" radius={[4, 4, 0, 0]} />
+                        <Bar dataKey="checkIns" name="Arrivals" fill="url(#arrivalsBarGrad)" radius={[4, 4, 0, 0]} />
+                        <Bar dataKey="dispatches" name="Dispatch" fill="url(#dispatchBarGrad)" radius={[4, 4, 0, 0]} />
                       </BarChart>
                     )}
                   </ResponsiveContainer>

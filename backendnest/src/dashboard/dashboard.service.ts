@@ -471,7 +471,7 @@ export class DashboardService {
     };
 
     if (period === 'today') {
-      for (let h = 0; h <= new Date().getHours(); h++) {
+      for (let h = 0; h < 24; h++) {
         const key = String(h).padStart(2, '0');
         bucketMap.set(key, { label: `${key}:00`, dispatchRevenue: 0, penaltyRevenue: 0, totalProfit: 0, dispatches: 0, checkIns: 0, violations: 0 });
       }
