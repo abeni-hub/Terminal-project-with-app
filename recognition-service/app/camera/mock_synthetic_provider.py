@@ -27,8 +27,8 @@ class MockSyntheticCameraProvider(BaseCameraProvider):
         return True
 
     def read_frame(self) -> Tuple[bool, Optional[np.ndarray]]:
-        # Simulate ~10 FPS frame stream
-        time.sleep(0.1)
+        # Simulate ~3 FPS frame stream to keep headless VPS CPU usage low
+        time.sleep(0.35)
 
         # Create synthetic dark background frame (720p)
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)

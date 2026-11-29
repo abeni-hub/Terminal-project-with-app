@@ -718,19 +718,21 @@ def stop_camera_worker(camera_id: str):
     return {"success": True, "message": f"Camera {camera_id} stopped."}
 
 def generate_mjpeg_stream(camera_id: str):
-    worker = workers.get(camera_id)
     while True:
-        if not worker or worker.latest_frame is None:
-            time.sleep(0.02)
+        worker = workers.get(camera_id)
+        if not worker or not worker.is_running:
+            break
+        if worker.latest_frame is None:
+            time.sleep(0.05)
             continue
         frame = worker.latest_frame
-        ret, jpeg = cv2.imencode('.jpg', frame)
+        ret, jpeg = cv2.imencode('.jpg', frame, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
         if not ret:
-            time.sleep(0.02)
+            time.sleep(0.05)
             continue
         yield (b'--frame\r\n'
                b'Content-Type: image/jpeg\r\n\r\n' + jpeg.tobytes() + b'\r\n')
-        time.sleep(0.03)
+        time.sleep(0.12)
 
 @app.get("/preview/{camera_id}")
 def get_camera_preview(camera_id: str):

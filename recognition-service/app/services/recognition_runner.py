@@ -2,7 +2,8 @@ import time
 import datetime
 import threading
 import logging
-from typing import Dict, List, Optional, Set, Any, Tuple
+from collections import deque
+from typing import Dict, List, Optional, Set, Any, Tuple, Deque
 import cv2
 import numpy as np
 
@@ -76,9 +77,9 @@ class RecognitionWorker:
         self.entity_cooldown: Dict[str, float] = {}
         self.COOLDOWN_SECONDS: float = 45.0
 
-        # Recognized & Unknown Plates Categorization Registry
-        self.unknown_plates: List[Dict[str, Any]] = []
-        self.eligible_plates: List[Dict[str, Any]] = []
+        # Recognized & Unknown Plates Categorization Registry (capped to prevent multi-day RAM bloat)
+        self.unknown_plates: Deque[Dict[str, Any]] = deque(maxlen=50)
+        self.eligible_plates: Deque[Dict[str, Any]] = deque(maxlen=50)
         self.plate_eligibility_cache: Dict[str, bool] = {}
 
         # Real-time FPS Calculation metrics
@@ -178,6 +179,13 @@ class RecognitionWorker:
             else:
                 self.unknown_plates.append(plate_record)
                 logger.warning(f"🚨 [CAM: {self.camera_id}] UNKNOWN/UNREGISTERED Plate: {plate_text} -> Added to Unknown List")
+
+            # Prune caches periodically to avoid unbounded growth over weeks
+            if len(self.plate_eligibility_cache) > 500:
+                self.plate_eligibility_cache.clear()
+            if len(self.entity_cooldown) > 500:
+                cutoff = time.time() - max(self.COOLDOWN_SECONDS * 2, 120.0)
+                self.entity_cooldown = {k: v for k, v in self.entity_cooldown.items() if v > cutoff}
         except Exception as e:
             logger.error(f"Async ANPR dispatch error: {e}")
 
