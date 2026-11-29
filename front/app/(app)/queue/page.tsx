@@ -29,6 +29,7 @@ import {
   Clock, XCircle, Scan, ArrowRight, ShieldAlert,
   DollarSign, CheckCircle2, RefreshCw, Eye, Camera, LogOut, Check, History,
   ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Car, CalendarDays, Search,
+  QrCode, Video, VideoOff,
 } from 'lucide-react';
 import type { QueueStatus } from '@/src/types/operations';
 import { useAuthStore } from '@/src/store/auth-store';
@@ -77,6 +78,8 @@ export default function QueuePage() {
   const [dispatchOutEntry, setDispatchOutEntry] = useState<QueueEntry | null>(null);
   const [dispatchInEntry, setDispatchInEntry] = useState<QueueEntry | null>(null);
   const [violationReviewEntry, setViolationReviewEntry] = useState<QueueEntry | null>(null);
+  const [exitQrOpen, setExitQrOpen] = useState(false);
+  const [exitQrTargetEntry, setExitQrTargetEntry] = useState<QueueEntry | null>(null);
 
   const qc = useQueryClient();
   const recentlyNotifiedRef = useRef<Map<string, number>>(new Map());
@@ -293,6 +296,18 @@ export default function QueuePage() {
 
             <Button variant="outline" size="sm" onClick={() => refetch()}>
               <RefreshCw className="mr-1.5 h-3.5 w-3.5" /> Refresh
+            </Button>
+
+            <Button
+              size="sm"
+              variant="outline"
+              className="border-emerald-500/40 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10"
+              onClick={() => {
+                setExitQrTargetEntry(null);
+                setExitQrOpen(true);
+              }}
+            >
+              <QrCode className="mr-1.5 h-3.5 w-3.5" /> Exit QR Scan
             </Button>
 
             <Button size="sm" onClick={() => setCheckInOpen(true)}>
@@ -633,15 +648,29 @@ export default function QueuePage() {
                                     </>
                                   )}
 
-                                  {(row.status === 'LOADING' || row.status === 'DETECTED_AT_EXIT') && (
-                                    <Button
-                                      size="sm"
-                                      variant="default"
-                                      className="h-7 text-xs px-2 bg-emerald-600 hover:bg-emerald-700 text-white"
-                                      onClick={() => setDispatchOutEntry(row)}
-                                    >
-                                      <DollarSign className="mr-1 h-3 w-3" /> Confirm & Exit
-                                    </Button>
+                                  {(row.status === 'LOADING' || row.status === 'DETECTED_AT_EXIT' || row.status === 'READY_TO_DEPART') && (
+                                    <>
+                                      <Button
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-7 text-xs px-2 border-emerald-500/40 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10"
+                                        onClick={() => {
+                                          setExitQrTargetEntry(row);
+                                          setExitQrOpen(true);
+                                        }}
+                                        title="Scan Exit QR code to confirm departure and exit"
+                                      >
+                                        <QrCode className="mr-1 h-3 w-3" /> QR Exit
+                                      </Button>
+                                      <Button
+                                        size="sm"
+                                        variant="default"
+                                        className="h-7 text-xs px-2 bg-emerald-600 hover:bg-emerald-700 text-white"
+                                        onClick={() => setDispatchOutEntry(row)}
+                                      >
+                                        <DollarSign className="mr-1 h-3 w-3" /> Confirm & Exit
+                                      </Button>
+                                    </>
                                   )}
                                 </div>
                               </TableCell>
@@ -876,6 +905,17 @@ export default function QueuePage() {
         open={checkInOpen}
         onOpenChange={setCheckInOpen}
         defaultTerminalId={terminalFilter}
+      />
+
+      {/* ─── MODAL 6: EXIT QR SCAN TO CONFIRM & EXIT ─── */}
+      <ExitQrConfirmDialog
+        open={exitQrOpen}
+        onOpenChange={(o: boolean) => {
+          setExitQrOpen(o);
+          if (!o) setExitQrTargetEntry(null);
+        }}
+        targetEntry={exitQrTargetEntry}
+        terminalId={terminalFilter}
       />
     </div>
   );
@@ -1287,6 +1327,412 @@ function FallbackCheckInDialog({
               : isGroupMismatch
               ? 'Admit Vehicle (Flag Violation)'
               : 'Confirm Manual Check-In'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ExitQrConfirmDialog({
+  open,
+  onOpenChange,
+  targetEntry,
+  terminalId,
+}: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  targetEntry: QueueEntry | null;
+  terminalId?: string;
+}) {
+  const session = useAuthStore((s) => s.session);
+  const qc = useQueryClient();
+
+  const [qrInput, setQrInput] = useState('');
+  const [processing, setProcessing] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraErr, setCameraErr] = useState<string | null>(null);
+  const [scanResult, setScanResult] = useState<{
+    status: 'SUCCESS' | 'HOLD' | 'REJECT' | 'ERROR';
+    message: string;
+    plateNumber?: string;
+    passId?: string;
+  } | null>(null);
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const scanTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const inFlightRef = useRef<boolean>(false);
+
+  const stopCamera = () => {
+    if (scanTimerRef.current) {
+      clearInterval(scanTimerRef.current);
+      scanTimerRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track: MediaStreamTrack) => track.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setCameraOpen(false);
+  };
+
+  useEffect(() => {
+    if (!open) {
+      stopCamera();
+      setQrInput('');
+      setScanResult(null);
+      setCameraErr(null);
+    }
+    return () => {
+      stopCamera();
+    };
+  }, [open]);
+
+  const verifyAndConfirmExit = async (rawQrText: string) => {
+    const trimmed = rawQrText.trim();
+    if (!trimmed || processing) return;
+
+    setProcessing(true);
+    setScanResult(null);
+
+    try {
+      // 1. Validate QR pass against Recognition Service (EXIT direction)
+      const qrRes = await fetch('/recognition-api/scan-qr', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          qrText: trimmed,
+          plateNumber: targetEntry?.plateNumber || undefined,
+          direction: 'EXIT',
+          terminalId: targetEntry?.terminalId || terminalId || session?.user?.terminalId,
+        }),
+      });
+
+      const qrData = await qrRes.json().catch(() => ({}));
+      if (!qrRes.ok) {
+        throw new Error(qrData.detail || `QR validation failed (${qrRes.status})`);
+      }
+
+      const decision = qrData.gateDecision || {};
+      const resolvedPlate =
+        decision.plate_number ||
+        qrData.validation?.payload?.plate_number ||
+        targetEntry?.plateNumber ||
+        undefined;
+      const resolvedPassId =
+        decision.ticket_id ||
+        qrData.validation?.payload?.ticket_id ||
+        qrData.validation?.payload?.pass_id ||
+        undefined;
+
+      if (decision.action === 'REJECT') {
+        setScanResult({
+          status: 'REJECT',
+          message: decision.reason || 'QR pass rejected at Exit Gate.',
+          plateNumber: resolvedPlate,
+          passId: resolvedPassId,
+        });
+        toast.error(decision.reason || 'Exit QR rejected');
+        return;
+      }
+
+      if (decision.action === 'HOLD') {
+        setScanResult({
+          status: 'HOLD',
+          message: decision.reason || 'Exit QR requires supervisor check (plate mismatch or held pass).',
+          plateNumber: resolvedPlate,
+          passId: resolvedPassId,
+        });
+        toast.warning(decision.reason || 'Exit QR held for review');
+        return;
+      }
+
+      // 2. Confirm Exit & Dispatch Out in NestJS Queue
+      if (!session?.user?.id) {
+        throw new Error('User session missing dispatcher ID');
+      }
+
+      const confirmRes = await api.queue.exitQrConfirm({
+        queueEntryId: targetEntry?.id,
+        plateNumber: resolvedPlate,
+        passId: resolvedPassId,
+        terminalId: targetEntry?.terminalId || terminalId || session?.user?.terminalId,
+        dispatcherId: session.user.id,
+        qrRawText: trimmed,
+      });
+
+      qc.invalidateQueries({ queryKey: ['queue'] });
+      qc.invalidateQueries({ queryKey: ['dispatch-records-recent'] });
+      qc.invalidateQueries({ queryKey: ['dashboard'] });
+
+      stopCamera();
+      setScanResult({
+        status: 'SUCCESS',
+        message: confirmRes.message || `Exit confirmed for ${resolvedPlate || 'vehicle'}.`,
+        plateNumber: confirmRes.queueEntry?.plateNumber || resolvedPlate,
+        passId: resolvedPassId,
+      });
+      toast.success(confirmRes.message || `Vehicle ${resolvedPlate || ''} Confirmed & Exited!`);
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to confirm Exit QR';
+      setScanResult({ status: 'ERROR', message: msg });
+      toast.error(msg);
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  const startCamera = async () => {
+    setCameraErr(null);
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setCameraErr(
+        `Browser blocked live webcam on insecure HTTP (${typeof window !== 'undefined' ? window.location.origin : ''}). Upload a photo or use USB/handheld QR scanner input below.`
+      );
+      return;
+    }
+
+    stopCamera();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      setCameraOpen(true);
+
+      setTimeout(() => {
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          videoRef.current.play().catch(() => {});
+        }
+      }, 60);
+
+      const BarcodeDetectorCls = (window as any).BarcodeDetector;
+      const detector = BarcodeDetectorCls ? new BarcodeDetectorCls({ formats: ['qr_code'] }) : null;
+
+      scanTimerRef.current = setInterval(async () => {
+        if (!videoRef.current || videoRef.current.readyState < 2 || inFlightRef.current) return;
+        inFlightRef.current = true;
+        try {
+          if (detector) {
+            try {
+              const barcodes = await detector.detect(videoRef.current);
+              if (barcodes?.length > 0 && barcodes[0].rawValue) {
+                setQrInput(barcodes[0].rawValue);
+                await verifyAndConfirmExit(barcodes[0].rawValue);
+                return;
+              }
+            } catch {
+              // fallback to OpenCV/pyzbar endpoint
+            }
+          }
+
+          const video = videoRef.current;
+          const canvas = canvasRef.current;
+          if (canvas && video.videoWidth > 0 && video.videoHeight > 0) {
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+              const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+              const res = await fetch('/recognition-api/scan-qr', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ image: dataUrl, direction: 'EXIT' }),
+              });
+              if (res.ok) {
+                const data = await res.json();
+                if (data.found && data.rawText) {
+                  setQrInput(data.rawText);
+                  await verifyAndConfirmExit(data.rawText);
+                }
+              }
+            }
+          }
+        } catch {
+          // keep polling
+        } finally {
+          inFlightRef.current = false;
+        }
+      }, 700);
+    } catch (err: any) {
+      setCameraOpen(false);
+      setCameraErr(`Unable to open camera: ${err?.message || err}`);
+    }
+  };
+
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setProcessing(true);
+    setScanResult(null);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('direction', 'EXIT');
+      const res = await fetch('/recognition-api/scan-qr', { method: 'POST', body: formData });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `Scan failed (${res.status})`);
+      if (data.found && data.rawText) {
+        setQrInput(data.rawText);
+        setProcessing(false);
+        await verifyAndConfirmExit(data.rawText);
+      } else {
+        setScanResult({ status: 'ERROR', message: 'No QR code detected in uploaded image.' });
+      }
+    } catch (err: any) {
+      setScanResult({ status: 'ERROR', message: err?.message || 'QR photo upload failed' });
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <QrCode className="h-5 w-5 text-emerald-600" /> Exit QR Scan — Confirm & Exit
+          </DialogTitle>
+          <DialogDescription className="text-xs">
+            Scan the departing vehicle&apos;s QR pass via camera, handheld USB scanner, or QR payload to settle and confirm exit.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-4 py-1 text-xs">
+          {targetEntry && (
+            <div className="rounded-lg border bg-muted/40 p-3 flex items-center justify-between">
+              <div>
+                <span className="text-[10px] uppercase font-semibold text-muted-foreground block">Selected Vehicle</span>
+                <span className="font-mono font-bold text-sm text-primary">{targetEntry.plateNumber}</span>
+              </div>
+              <div className="text-right">
+                <span className="text-[10px] uppercase font-semibold text-muted-foreground block">Route</span>
+                <span className="font-semibold">{targetEntry.terminalName} → {targetEntry.destinationTerminalName}</span>
+              </div>
+            </div>
+          )}
+
+          {/* Camera Controls & Viewport */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <Label className="text-xs font-semibold flex items-center gap-1.5">
+                <Camera className="h-3.5 w-3.5 text-primary" /> Live Camera Scanner
+              </Label>
+              {!cameraOpen ? (
+                <Button type="button" size="sm" variant="default" className="h-7 text-xs bg-emerald-600 hover:bg-emerald-700" onClick={startCamera}>
+                  <Video className="mr-1.5 h-3.5 w-3.5" /> Open Camera
+                </Button>
+              ) : (
+                <Button type="button" size="sm" variant="destructive" className="h-7 text-xs" onClick={stopCamera}>
+                  <VideoOff className="mr-1.5 h-3.5 w-3.5" /> Close Camera
+                </Button>
+              )}
+            </div>
+
+            {cameraErr && (
+              <div className="p-2 rounded border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[11px]">
+                {cameraErr}
+              </div>
+            )}
+
+            {cameraOpen && (
+              <div className="aspect-video w-full rounded-lg bg-black overflow-hidden relative border border-border">
+                <video ref={videoRef} playsInline muted autoPlay className="w-full h-full object-cover" />
+                <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
+                  <div className="w-36 h-36 border-2 border-emerald-400/80 rounded-lg" />
+                </div>
+                <div className="absolute top-2 left-2 bg-black/75 text-emerald-400 text-[10px] font-mono px-2 py-0.5 rounded">
+                  SCANNING EXIT QR...
+                </div>
+              </div>
+            )}
+            <canvas ref={canvasRef} className="hidden" />
+          </div>
+
+          {/* Photo Snapshot Upload */}
+          <div>
+            <Label className="text-xs font-semibold text-muted-foreground block mb-1">
+              Or Capture / Upload QR Photo:
+            </Label>
+            <Input type="file" accept="image/*" capture="environment" onChange={handlePhotoUpload} className="text-xs cursor-pointer h-8" />
+          </div>
+
+          {/* Handheld Scanner / Manual QR Text */}
+          <div>
+            <Label className="text-xs font-semibold text-muted-foreground block mb-1">
+              USB Handheld QR Scanner / QR Token String (Press Enter or Verify):
+            </Label>
+            <Textarea
+              rows={2}
+              autoFocus
+              value={qrInput}
+              onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => setQrInput(e.target.value)}
+              onKeyDown={(e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  verifyAndConfirmExit(qrInput);
+                }
+              }}
+              placeholder='Scan with USB QR reader or paste {"pass_id":"PASS-SUB-...","plate_number":"AA67890",...}'
+              className="font-mono text-[11px]"
+            />
+          </div>
+
+          {/* Outcome Banner */}
+          {scanResult && (
+            <div
+              className={`p-3 rounded-lg border text-xs flex items-start gap-2 ${
+                scanResult.status === 'SUCCESS'
+                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                  : scanResult.status === 'HOLD'
+                  ? 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300'
+                  : 'bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-300'
+              }`}
+            >
+              {scanResult.status === 'SUCCESS' ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+              ) : scanResult.status === 'HOLD' ? (
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+              ) : (
+                <XCircle className="h-4 w-4 shrink-0 mt-0.5" />
+              )}
+              <div>
+                <p className="font-semibold">{scanResult.message}</p>
+                {scanResult.passId && (
+                  <p className="text-[11px] font-mono opacity-80 mt-0.5">
+                    Pass: {scanResult.passId} {scanResult.plateNumber ? `• Plate: ${scanResult.plateNumber}` : ''}
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <DialogFooter>
+          <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>
+            Close
+          </Button>
+          <Button
+            size="sm"
+            className="bg-emerald-600 hover:bg-emerald-700 text-white"
+            disabled={!qrInput.trim() || processing}
+            onClick={() => verifyAndConfirmExit(qrInput)}
+          >
+            {processing ? (
+              <>
+                <RefreshCw className="mr-1.5 h-3.5 w-3.5 animate-spin" /> Confirming Exit...
+              </>
+            ) : (
+              <>
+                <Check className="mr-1.5 h-3.5 w-3.5" /> Verify QR & Confirm Exit
+              </>
+            )}
           </Button>
         </DialogFooter>
       </DialogContent>

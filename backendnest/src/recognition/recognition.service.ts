@@ -274,14 +274,13 @@ export class RecognitionService {
     }
 
     // 3. EXIT CAMERA WORKFLOW
-    // 3. EXIT CAMERA WORKFLOW
     if (dto.cameraType === 'EXIT' || camera?.cameraType === 'EXIT') {
-      // Find active queue entry or recent dispatch for this vehicle
+      // Find active queue entry (including DETECTED_AT_EXIT) or recent dispatch for this vehicle
       const activeQueue = await this.prisma.queueEntry.findFirst({
         where: {
           vehicleId: vehicle.id,
           terminalId,
-          status: { in: ['WAITING', 'LOADING', 'READY_TO_DEPART', 'DISPATCHED'] },
+          status: { in: ['WAITING', 'LOADING', 'READY_TO_DEPART', 'DETECTED_AT_EXIT', 'DISPATCHED'] },
         },
         orderBy: { checkedInAt: 'desc' },
       });
@@ -295,6 +294,201 @@ export class RecognitionService {
         },
         orderBy: { dispatchTime: 'desc' },
       });
+
+      // 3a. VERIFIED EXIT QR SCAN: Confirm departure & complete exit without false violation
+      if (isQrCameraPass) {
+        let createdDispatchRecord: any = recentDispatchRecord;
+        let updatedQueueEntry: any = activeQueue;
+        let chargedFee = 0;
+        let updatedBalance: number | undefined;
+
+        if (activeQueue && activeQueue.status !== 'DISPATCHED' && !recentDispatchRecord) {
+          const feeRule = await this.prisma.dispatchFeeRule.findFirst({
+            where: { vehicleType: vehicle.type, active: true },
+          });
+          chargedFee = feeRule?.amount || 25.0;
+          const feeRuleId = feeRule ? feeRule.id : 'default-fee-rule';
+
+          const assignment = activeQueue.assignmentId !== 'unassigned'
+            ? await this.prisma.weeklyAssignment.findUnique({ where: { id: activeQueue.assignmentId } })
+            : null;
+          const vehicleGroup = assignment
+            ? await this.prisma.vehicleGroup.findUnique({ where: { id: assignment.vehicleGroupId } })
+            : null;
+          const destTerminal = assignment
+            ? await this.prisma.terminal.findUnique({ where: { id: assignment.destinationTerminalId } })
+            : null;
+
+          let vehicleAccount = await this.prisma.vehicleAccount.findUnique({ where: { vehicleId: vehicle.id } });
+          if (!vehicleAccount) {
+            vehicleAccount = await this.prisma.vehicleAccount.create({
+              data: {
+                vehicleId: vehicle.id,
+                plateNumber: vehicle.plateNumber,
+                balance: 0.0,
+                status: 'ACTIVE',
+              },
+            });
+          }
+          const activeCard = await this.prisma.transportCard.findFirst({
+            where: { vehicleId: vehicle.id, status: 'ACTIVE' },
+          });
+
+          const balanceBefore = vehicleAccount.balance;
+          updatedBalance = Number((balanceBefore - chargedFee).toFixed(2));
+          const newAccountStatus = updatedBalance < 0 ? 'OUTSTANDING_DEBT' : vehicleAccount.status;
+          const paymentRef = `QR-EXIT-${dto.passId || Date.now().toString().slice(-6)}`;
+          const gateOperatorName = `QR Exit Gate (${dto.passId || effectiveCameraId})`;
+
+          const [record, dispatchedQueue] = await this.prisma.$transaction([
+            this.prisma.dispatchRecord.create({
+              data: {
+                vehicleId: vehicle.id,
+                plateNumber: vehicle.plateNumber,
+                vehicleGroupId: assignment?.vehicleGroupId || vehicle.groupId,
+                vehicleGroupName: vehicleGroup?.name || activeQueue.vehicleGroupName,
+                originTerminalId: activeQueue.terminalId,
+                originTerminalName: activeQueue.terminalName,
+                destinationTerminalId: destTerminal?.id || activeQueue.terminalId,
+                destinationTerminalName: destTerminal?.name || activeQueue.destinationTerminalName,
+                dispatcherId: 'system-qr-exit',
+                dispatcherName: gateOperatorName,
+                dispatchTime: capturedAt,
+                entryTime: activeQueue.checkedInAt,
+                dispatchInTime: activeQueue.dispatchInTime,
+                dispatchOutTime: capturedAt,
+                queuePosition: activeQueue.position,
+                feeAmount: chargedFee,
+                feeRuleId,
+                paymentStatus: 'PAID',
+                paymentReference: paymentRef,
+                paymentCollectorId: 'system-qr-exit',
+                paymentCollectorName: gateOperatorName,
+                paymentConfirmedAt: capturedAt,
+                tripStatus: 'COMPLETED',
+                auditRef: `AUD-QREXIT-${Date.now()}`,
+                departureConfirmed: true,
+              },
+            }),
+            this.prisma.queueEntry.update({
+              where: { id: activeQueue.id },
+              data: {
+                status: 'DISPATCHED',
+                dispatchedAt: capturedAt,
+                dispatchedBy: gateOperatorName,
+                exitCameraId: effectiveCameraId,
+                exitCapturedAt: capturedAt,
+              },
+            }),
+            this.prisma.vehicleAccount.update({
+              where: { id: vehicleAccount.id },
+              data: {
+                balance: updatedBalance,
+                status: newAccountStatus,
+                lastTransactionAt: capturedAt,
+              },
+            }),
+            this.prisma.vehicleAccountTransaction.create({
+              data: {
+                vehicleAccountId: vehicleAccount.id,
+                vehicleId: vehicle.id,
+                cardId: activeCard?.id || null,
+                type: 'DISPATCH_FEE',
+                amount: -chargedFee,
+                balanceBefore,
+                balanceAfter: updatedBalance,
+                paymentMethod: 'CASH',
+                paymentReference: paymentRef,
+                description: `Exit QR confirmation dispatch fee (${chargedFee} ETB) from ${activeQueue.terminalName}`,
+                performedBy: gateOperatorName,
+                createdAt: capturedAt,
+              },
+            }),
+          ]);
+
+          createdDispatchRecord = record;
+          updatedQueueEntry = dispatchedQueue;
+
+          this.eventsGateway.emitAccountUpdated({
+            type: 'DISPATCH_FEE',
+            vehicleId: vehicle.id,
+            plateNumber: vehicle.plateNumber,
+            balance: updatedBalance,
+            feeAmount: chargedFee,
+            dispatchRecordId: record.id,
+          });
+        } else {
+          if (recentDispatchRecord && !recentDispatchRecord.departureConfirmed) {
+            createdDispatchRecord = await this.prisma.dispatchRecord.update({
+              where: { id: recentDispatchRecord.id },
+              data: { departureConfirmed: true, dispatchOutTime: capturedAt },
+            });
+          }
+          if (activeQueue) {
+            updatedQueueEntry = await this.prisma.queueEntry.update({
+              where: { id: activeQueue.id },
+              data: {
+                status: 'DISPATCHED',
+                exitCameraId: effectiveCameraId,
+                exitCapturedAt: activeQueue.exitCapturedAt || capturedAt,
+                dispatchedAt: activeQueue.dispatchedAt || capturedAt,
+                dispatchedBy: activeQueue.dispatchedBy || `QR Exit Gate (${dto.passId || 'QR'})`,
+              },
+            });
+          }
+        }
+
+        await this.prisma.vehicle.update({
+          where: { id: vehicle.id },
+          data: { journeyState: 'ON_ROUTE', status: 'DISPATCHED' },
+        });
+
+        const qrExitEvent = await this.prisma.recognitionEvent.create({
+          data: {
+            cameraId: effectiveCameraId,
+            terminalId,
+            cameraType: 'EXIT',
+            plateNumber: normalizedPlate,
+            rawPlateNumber: rawPlate,
+            confidence: dto.confidence,
+            capturedAt,
+            imagePath: dto.imagePath || null,
+            processingResult: 'ACCEPTED',
+            vehicleId: vehicle.id,
+            queueEntryId: updatedQueueEntry?.id || null,
+            remarks: `Exit QR scan confirmed & cleared departure${dto.passId ? ` (Pass: ${dto.passId})` : ''}.`,
+          },
+          include: { camera: true, terminal: true },
+        });
+
+        const mapped = this.mapEvent(qrExitEvent);
+        this.eventsGateway.emitRecognitionCaptured(mapped);
+        this.eventsGateway.emitJourneyStateChanged({
+          vehicleId: vehicle.id,
+          plateNumber: vehicle.plateNumber,
+          journeyState: 'ON_ROUTE',
+          terminalId,
+        });
+        this.eventsGateway.emitQueueUpdated({
+          type: 'DISPATCH_OUT',
+          queueEntry: updatedQueueEntry,
+          terminalId,
+        });
+
+        return {
+          success: true,
+          processingResult: 'EXIT_CONFIRMED',
+          exitConfirmed: true,
+          event: mapped,
+          queueEntry: updatedQueueEntry,
+          dispatchRecord: createdDispatchRecord,
+          feeAmount: chargedFee,
+          balance: updatedBalance,
+          message: updatedQueueEntry
+            ? `Exit QR confirmed & vehicle ${vehicle.plateNumber} exited terminal (${chargedFee ? `${chargedFee} ETB settled` : 'departure cleared'}).`
+            : `Exit QR pass verified for ${vehicle.plateNumber}. Gate exit confirmed.`,
+        };
+      }
 
       const isAuthorizedDispatch = recentDispatchRecord && (activeQueue?.status === 'DISPATCHED' || !recentDispatchRecord.departureConfirmed);
 

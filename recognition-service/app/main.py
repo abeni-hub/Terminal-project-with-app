@@ -160,6 +160,63 @@ async def scan_image(
         "rawText": raw_text or norm_text,
     }
 
+def _resolve_gate_decision(
+    qr_raw_or_scan: Any,
+    plate: Optional[str],
+    conf: float,
+    direction: GateDirection,
+    camera_id: str,
+) -> GateDecision:
+    """Shared QR lifecycle & gate policy evaluator for /scan-qr and /gate-decision."""
+    if not qr_raw_or_scan:
+        return global_gate_flow.evaluate_gate_access(
+            ocr_plate=plate,
+            ocr_confidence=conf,
+            qr_input=None,
+            direction=direction,
+            camera_id=camera_id,
+        )
+
+    clean_qr = qr_raw_or_scan.raw_text.strip() if hasattr(qr_raw_or_scan, "raw_text") else str(qr_raw_or_scan).strip()
+    pass_id_candidate = ""
+    try:
+        parsed = json.loads(clean_qr)
+        pass_id_candidate = parsed.get("pass_id") or parsed.get("ticket_id") or ""
+    except Exception:
+        if "|" in clean_qr:
+            pass_id_candidate = clean_qr.split("|")[0]
+        elif ":" in clean_qr:
+            pass_id_candidate = clean_qr.split(":")[0]
+
+    has_repo_pass = bool(global_qr_repo.get_pass(pass_id_candidate)) if pass_id_candidate else False
+    if has_repo_pass or "sig" in clean_qr or "signature" in clean_qr:
+        decision = global_qr_manager.verify_and_consume_gate_pass(
+            raw_qr_input=clean_qr,
+            detected_plate=plate,
+            detected_confidence=conf,
+            direction=direction,
+            gate_id=camera_id,
+        )
+        try:
+            audit_id = global_gate_flow.audit_logger.log_event(
+                decision=decision,
+                camera_id=camera_id,
+                qr_plate=decision.plate_number,
+                raw_qr_text=clean_qr,
+            )
+            decision.audit_id = audit_id
+        except Exception as e:
+            logger.warning(f"Could not mirror decision to audit logger: {e}")
+        return decision
+
+    return global_gate_flow.evaluate_gate_access(
+        ocr_plate=plate,
+        ocr_confidence=conf,
+        qr_input=qr_raw_or_scan,
+        direction=direction,
+        camera_id=camera_id,
+    )
+
 @app.post("/scan-qr")
 async def scan_qr(request: Request):
     """
@@ -195,12 +252,27 @@ async def scan_qr(request: Request):
     if raw_text:
         dir_str = str(payload.get("direction", "ENTRY")).upper()
         dir_enum = GateDirection.ENTRY if dir_str == "ENTRY" else GateDirection.EXIT
+        cam_id = payload.get("cameraId") or ("CAM-EXIT-01" if dir_str == "EXIT" else "CAM-01")
         val_res = global_qr_scanner.decode_raw_string(raw_text)
-        decision = global_gate_flow.evaluate_gate_access(
-            ocr_plate=payload.get("plateNumber") or payload.get("plate"),
-            qr_input=val_res.payload if val_res.is_valid else raw_text,
+        decision = _resolve_gate_decision(
+            qr_raw_or_scan=raw_text,
+            plate=payload.get("plateNumber") or payload.get("plate"),
+            conf=float(payload.get("confidence") or 0.0),
             direction=dir_enum,
+            camera_id=cam_id,
         )
+        res_dict = decision.to_dict()
+        if payload.get("autoDispatch") and res_dict.get("action") == "OPEN":
+            res_dict["queue_dispatch"] = await asyncio.to_thread(
+                _dispatch_qr_gate_to_nestjs,
+                camera_id=cam_id,
+                terminal_id=payload.get("terminalId") or "terminal-demo",
+                direction_str=dir_str,
+                plate_num=res_dict.get("plate_number") or payload.get("plateNumber") or "",
+                pass_id=res_dict.get("ticket_id"),
+                pass_type=res_dict.get("pass_type"),
+                match_status=res_dict.get("match_status"),
+            )
         return {
             "success": True,
             "found": True,
@@ -212,7 +284,7 @@ async def scan_qr(request: Request):
                 "timeRemainingSeconds": val_res.time_remaining_seconds,
                 "payload": val_res.payload.to_dict() if val_res.payload else None,
             },
-            "gateDecision": decision.to_dict(),
+            "gateDecision": res_dict,
         }
 
     # 2. Extract image bytes from JSON base64 if not uploaded via multipart
@@ -246,15 +318,30 @@ async def scan_qr(request: Request):
         }
 
     val_res = scan_res.validation
-    direction_val = payload.get("direction") or "ENTRY"
-    dir_enum = GateDirection.ENTRY if str(direction_val).upper() == "ENTRY" else GateDirection.EXIT
+    direction_val = str(payload.get("direction") or "ENTRY").upper()
+    dir_enum = GateDirection.ENTRY if direction_val == "ENTRY" else GateDirection.EXIT
     plate_arg = payload.get("plateNumber") or payload.get("plate")
+    cam_id = payload.get("cameraId") or ("CAM-EXIT-01" if direction_val == "EXIT" else "CAM-01")
 
-    decision = global_gate_flow.evaluate_gate_access(
-        ocr_plate=plate_arg,
-        qr_input=scan_res,
+    decision = _resolve_gate_decision(
+        qr_raw_or_scan=scan_res,
+        plate=plate_arg,
+        conf=float(payload.get("confidence") or 0.0),
         direction=dir_enum,
+        camera_id=cam_id,
     )
+    res_dict = decision.to_dict()
+    if payload.get("autoDispatch") and res_dict.get("action") == "OPEN":
+        res_dict["queue_dispatch"] = await asyncio.to_thread(
+            _dispatch_qr_gate_to_nestjs,
+            camera_id=cam_id,
+            terminal_id=payload.get("terminalId") or "terminal-demo",
+            direction_str=direction_val,
+            plate_num=res_dict.get("plate_number") or plate_arg or "",
+            pass_id=res_dict.get("ticket_id"),
+            pass_type=res_dict.get("pass_type"),
+            match_status=res_dict.get("match_status"),
+        )
 
     return {
         "success": True,
@@ -270,7 +357,7 @@ async def scan_qr(request: Request):
             "timeRemainingSeconds": val_res.time_remaining_seconds if val_res else None,
             "payload": val_res.payload.to_dict() if val_res and val_res.payload else None,
         },
-        "gateDecision": decision.to_dict(),
+        "gateDecision": res_dict,
     }
 
 def _dispatch_qr_gate_to_nestjs(
@@ -315,60 +402,16 @@ async def gate_decision(payload: Dict[str, Any] = Body(...)):
         qr_data = payload.get("qrCode") or payload.get("qrText") or payload.get("ticketId")
         direction_str = str(payload.get("direction", "ENTRY")).upper()
         direction = GateDirection.ENTRY if direction_str == "ENTRY" else GateDirection.EXIT
-        camera_id = payload.get("cameraId", "CAM-01")
+        camera_id = payload.get("cameraId") or ("CAM-EXIT-01" if direction_str == "EXIT" else "CAM-01")
         terminal_id = payload.get("terminalId") or "terminal-demo"
 
-        # If QR data provided, route according to pass registration status
-        if qr_data:
-            clean_qr = str(qr_data).strip()
-            pass_id_candidate = ""
-            try:
-                parsed = json.loads(clean_qr)
-                pass_id_candidate = parsed.get("pass_id") or parsed.get("ticket_id") or ""
-            except Exception:
-                if "|" in clean_qr:
-                    pass_id_candidate = clean_qr.split("|")[0]
-                elif ":" in clean_qr:
-                    pass_id_candidate = clean_qr.split(":")[0]
-
-            has_repo_pass = bool(global_qr_repo.get_pass(pass_id_candidate)) if pass_id_candidate else False
-
-            # If registered pass in DB or HMAC signed payload, verify against lifecycle repository
-            if has_repo_pass or "sig" in clean_qr or "signature" in clean_qr:
-                decision = global_qr_manager.verify_and_consume_gate_pass(
-                    raw_qr_input=clean_qr,
-                    detected_plate=plate,
-                    detected_confidence=conf,
-                    direction=direction,
-                    gate_id=camera_id,
-                )
-                try:
-                    audit_id = global_gate_flow.audit_logger.log_event(
-                        decision=decision,
-                        camera_id=camera_id,
-                        qr_plate=decision.plate_number,
-                        raw_qr_text=clean_qr,
-                    )
-                    decision.audit_id = audit_id
-                except Exception as e:
-                    logger.warning(f"Could not mirror decision to audit logger: {e}")
-            else:
-                # Presentation presets, simulation tickets, or ad-hoc visitor passes evaluated directly by GateFlowManager
-                decision = global_gate_flow.evaluate_gate_access(
-                    ocr_plate=plate,
-                    ocr_confidence=conf,
-                    qr_input=clean_qr,
-                    direction=direction,
-                    camera_id=camera_id,
-                )
-        else:
-            decision = global_gate_flow.evaluate_gate_access(
-                ocr_plate=plate,
-                ocr_confidence=conf,
-                qr_input=None,
-                direction=direction,
-                camera_id=camera_id,
-            )
+        decision = _resolve_gate_decision(
+            qr_raw_or_scan=qr_data,
+            plate=plate,
+            conf=conf,
+            direction=direction,
+            camera_id=camera_id,
+        )
 
         res_dict = decision.to_dict()
 

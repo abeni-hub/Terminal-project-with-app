@@ -301,15 +301,26 @@ class QRManager:
             )
 
         if effective_status == "USED" and db_pass and db_pass.max_uses > 0:
-            return GateDecision(
-                action=GateAction.REJECT,
-                match_status=MatchStatus.REJECTED,
-                needs_review=True,
-                reason=f"Single-use QR pass [{pass_id}] has already been consumed ({db_pass.use_count}/{db_pass.max_uses} uses).",
-                ticket_id=pass_id,
-                plate_number=effective_plate,
-                timestamp=now_iso,
-            )
+            # Allow a single-use pass that already entered to perform ONE Exit confirmation scan
+            allow_exit_clearance = False
+            if direction == GateDirection.EXIT:
+                recent_logs = self.repo.get_audit_logs(pass_id=pass_id, limit=10)
+                scan_logs = [l for l in recent_logs if l.action == "SCAN_USE"]
+                last_dir = (scan_logs[0].details or {}).get("direction") if scan_logs else None
+                if scan_logs and last_dir != "EXIT":
+                    allow_exit_clearance = True
+
+            if not allow_exit_clearance:
+                return GateDecision(
+                    action=GateAction.REJECT,
+                    match_status=MatchStatus.REJECTED,
+                    needs_review=True,
+                    reason=f"Single-use QR pass [{pass_id}] has already been consumed ({db_pass.use_count}/{db_pass.max_uses} uses).",
+                    ticket_id=pass_id,
+                    plate_number=effective_plate,
+                    direction=direction,
+                    timestamp=now_iso,
+                )
 
         # 3. Check Expiration
         if effective_expires:
@@ -338,12 +349,17 @@ class QRManager:
             if clean_ocr_plate == clean_effective_plate:
                 # MATCHED
                 if db_pass:
-                    self.repo.record_scan_use(pass_id, gate_id=gate_id, plate_matched=True)
+                    self.repo.record_scan_use(
+                        pass_id,
+                        gate_id=gate_id,
+                        plate_matched=True,
+                        details={"direction": direction.value},
+                    )
                 return GateDecision(
                     action=GateAction.OPEN,
                     match_status=MatchStatus.MATCHED,
                     needs_review=False,
-                    reason=f"Identity confirmed: OCR plate [{norm_ocr_plate}] matches QR pass [{effective_plate}].",
+                    reason=f"{'Exit confirmed' if direction == GateDirection.EXIT else 'Identity confirmed'}: OCR plate [{norm_ocr_plate}] matches QR pass [{effective_plate}].",
                     plate_number=effective_plate or norm_ocr_plate,
                     ocr_confidence=detected_confidence,
                     ticket_id=pass_id,
@@ -369,12 +385,17 @@ class QRManager:
         elif not clean_ocr_plate and effective_pass_type in ["VISITOR", "PREPAID", "SUBSCRIBER", "STAFF", "VIP"]:
             # QR ONLY ACCESS
             if db_pass:
-                self.repo.record_scan_use(pass_id, gate_id=gate_id, plate_matched=False)
+                self.repo.record_scan_use(
+                    pass_id,
+                    gate_id=gate_id,
+                    plate_matched=False,
+                    details={"direction": direction.value},
+                )
             return GateDecision(
                 action=GateAction.OPEN,
                 match_status=MatchStatus.QR_ONLY,
                 needs_review=False,
-                reason=f"Valid {effective_pass_type} QR pass [{pass_id}] granted clearance (QR_ONLY access).",
+                reason=f"Valid {effective_pass_type} QR pass [{pass_id}] {'exit confirmed' if direction == GateDirection.EXIT else 'granted clearance'} (QR_ONLY access).",
                 plate_number=effective_plate or None,
                 ticket_id=pass_id,
                 pass_type=PassType.from_str(effective_pass_type),

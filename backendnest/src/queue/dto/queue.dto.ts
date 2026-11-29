@@ -39,3 +39,14 @@ export class ResolveViolationEntryDto {
   @ApiProperty({ example: 'Emergency reroute approved by supervisor' }) @IsString() @IsNotEmpty() remark!: string;
   @ApiProperty({ example: 'u3' }) @IsString() @IsNotEmpty() dispatcherId!: string;
 }
+
+export class ExitQrConfirmDto {
+  @ApiProperty({ example: 'q1', required: false }) @IsString() @IsOptional() queueEntryId?: string;
+  @ApiProperty({ example: 'AA67890', required: false }) @IsString() @IsOptional() plateNumber?: string;
+  @ApiProperty({ example: 'PASS-SUB-101', required: false }) @IsString() @IsOptional() passId?: string;
+  @ApiProperty({ example: 'terminal-uuid', required: false }) @IsString() @IsOptional() terminalId?: string;
+  @ApiProperty({ example: 'u3' }) @IsString() @IsNotEmpty() dispatcherId!: string;
+  @ApiProperty({ example: 25.0, required: false }) @IsNumber() @IsOptional() feeAmount?: number;
+  @ApiProperty({ example: 'QR-EXIT-98213', required: false }) @IsString() @IsOptional() paymentReference?: string;
+  @ApiProperty({ required: false }) @IsString() @IsOptional() qrRawText?: string;
+}

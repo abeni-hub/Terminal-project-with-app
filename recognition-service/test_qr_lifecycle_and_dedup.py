@@ -336,5 +336,94 @@ class TestQRLifecycleAndDeduplication(unittest.TestCase):
         self.assertEqual(self.mock_nestjs.dispatched_events[0]["pass_id"], pass_id)
         print(f"✅ Held QR Pass {pass_id} across 60 frames: Dispatched exactly 1 event (59 suppressed by cooldown)")
 
+    # -------------------------------------------------------------------------
+    # TEST 7: Single-Use Pass Allows 1 Exit Confirmation After Entry (Blocks 2nd Exit)
+    # -------------------------------------------------------------------------
+    def test_07_single_use_entry_then_exit_qr_confirm(self):
+        print("\n--- TEST 7: Single-Use Entry -> Exit QR Confirm -> Block Replay ---")
+        issued = self.manager.issue_pass(
+            plate_number="AA44556",
+            pass_type="VISITOR",
+            holder_name="One-Trip Visitor",
+            duration_days=1,
+            max_uses=1,
+        )
+        pass_id = issued["pass_id"]
+        qr_payload = issued["payload_json"]
+
+        # 1. Scan at ENTRY -> OPEN & USED
+        entry_dec = self.manager.verify_and_consume_gate_pass(
+            raw_qr_input=qr_payload,
+            detected_plate="AA44556",
+            direction=GateDirection.ENTRY,
+            gate_id="CAM-ENTRY-01",
+        )
+        self.assertEqual(entry_dec.action, GateAction.OPEN)
+        self.assertEqual(self.repo.get_pass(pass_id).status, "USED")
+
+        # 2. Re-entry with consumed ticket -> REJECT
+        reentry_dec = self.manager.verify_and_consume_gate_pass(
+            raw_qr_input=qr_payload,
+            detected_plate="AA44556",
+            direction=GateDirection.ENTRY,
+            gate_id="CAM-ENTRY-01",
+        )
+        self.assertEqual(reentry_dec.action, GateAction.REJECT)
+
+        # 3. Scan at EXIT -> OPEN (confirms departure)
+        exit_dec = self.manager.verify_and_consume_gate_pass(
+            raw_qr_input=qr_payload,
+            detected_plate="AA44556",
+            direction=GateDirection.EXIT,
+            gate_id="CAM-EXIT-01",
+        )
+        self.assertEqual(exit_dec.action, GateAction.OPEN)
+        self.assertEqual(exit_dec.direction, GateDirection.EXIT)
+
+        # 4. Second EXIT scan replay -> REJECT
+        exit_replay = self.manager.verify_and_consume_gate_pass(
+            raw_qr_input=qr_payload,
+            detected_plate="AA44556",
+            direction=GateDirection.EXIT,
+            gate_id="CAM-EXIT-01",
+        )
+        self.assertEqual(exit_replay.action, GateAction.REJECT)
+        print("✅ Single-use pass entered once, confirmed Exit once, and blocked replay at Entry & Exit")
+
+    # -------------------------------------------------------------------------
+    # TEST 8: Exit Camera Worker Dispatches EXIT QR Confirmation to NestJS
+    # -------------------------------------------------------------------------
+    def test_08_exit_camera_worker_dispatch(self):
+        print("\n--- TEST 8: Exit Camera Worker Dispatches EXIT QR Confirmation ---")
+        self.mock_nestjs.dispatched_events.clear()
+        cam_provider = MockCameraProvider()
+        worker = RecognitionWorker(
+            camera_id="CAM-EXIT-01",
+            terminal_id="terminal-east",
+            camera_type="EXIT",
+            provider=cam_provider,
+            nestjs_client=self.mock_nestjs,
+        )
+
+        decision = GateDecision(
+            action=GateAction.OPEN,
+            match_status=MatchStatus.MATCHED,
+            needs_review=False,
+            reason="Exit confirmed",
+            plate_number="AA44556",
+            ticket_id="PASS-SUB-999",
+            pass_type="SUBSCRIBER",
+            direction=GateDirection.EXIT,
+        )
+        worker._async_dispatch_qr("PASS-SUB-999", "AA44556", "SUBSCRIBER", decision)
+
+        self.assertEqual(len(self.mock_nestjs.dispatched_events), 1)
+        ev = self.mock_nestjs.dispatched_events[0]
+        self.assertEqual(ev["camera_type"], "EXIT")
+        self.assertEqual(ev["direction"], "EXIT")
+        self.assertEqual(ev["source"], "QR_CAMERA")
+        self.assertEqual(ev["pass_id"], "PASS-SUB-999")
+        print("✅ Exit worker dispatched EXIT QR confirmation event to NestJS")
+
 if __name__ == "__main__":
     unittest.main()

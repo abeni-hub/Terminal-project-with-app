@@ -189,6 +189,47 @@ class RecognitionWorker:
         except Exception as e:
             logger.error(f"Async ANPR dispatch error: {e}")
 
+    def _evaluate_qr_decision(
+        self,
+        raw_qr_str: str,
+        qr_scan: Optional[QRScanResult],
+        detected_plate: Optional[str],
+        ocr_conf: float,
+        direction: GateDirection,
+    ) -> GateDecision:
+        """Evaluates QR pass against persistent lifecycle repository if registered/signed, else GateFlowManager."""
+        t_id_val = ""
+        if qr_scan and qr_scan.validation and qr_scan.validation.payload:
+            t_id_val = qr_scan.validation.payload.ticket_id or ""
+
+        has_repo_pass = bool(self.qr_repo.get_pass(t_id_val)) if t_id_val and t_id_val != "QR" else False
+        if raw_qr_str and (has_repo_pass or "sig" in raw_qr_str or "signature" in raw_qr_str):
+            decision = self.qr_manager.verify_and_consume_gate_pass(
+                raw_qr_input=raw_qr_str,
+                detected_plate=detected_plate,
+                detected_confidence=ocr_conf,
+                direction=direction,
+                gate_id=self.camera_id,
+            )
+            try:
+                self.gate_flow_manager.audit_logger.log_event(
+                    decision=decision,
+                    camera_id=self.camera_id,
+                    qr_plate=decision.plate_number,
+                    raw_qr_text=raw_qr_str,
+                )
+            except Exception:
+                pass
+            return decision
+
+        return self.gate_flow_manager.evaluate_gate_access(
+            ocr_plate=detected_plate or "",
+            ocr_confidence=ocr_conf,
+            qr_input=qr_scan if qr_scan is not None else raw_qr_str,
+            direction=direction,
+            camera_id=self.camera_id,
+        )
+
     def _async_dispatch_qr(
         self,
         pass_id: str,
@@ -266,39 +307,20 @@ class RecognitionWorker:
                     if now - self.entity_cooldown.get(qr_cooldown_key, 0) >= self.COOLDOWN_SECONDS:
                         direction = GateDirection.ENTRY if self.camera_type == "ENTRY" else GateDirection.EXIT
                         raw_qr_str = qr_result.raw_text or ""
-                        has_repo_pass = bool(self.qr_repo.get_pass(t_id_val)) if t_id_val and t_id_val != "QR" else False
-                        if has_repo_pass or "sig" in raw_qr_str or "signature" in raw_qr_str:
-                            decision = self.qr_manager.verify_and_consume_gate_pass(
-                                raw_qr_input=raw_qr_str,
-                                detected_plate=None,
-                                detected_confidence=0.0,
-                                direction=direction,
-                                gate_id=self.camera_id,
-                            )
-                            try:
-                                self.gate_flow_manager.audit_logger.log_event(
-                                    decision=decision,
-                                    camera_id=self.camera_id,
-                                    qr_plate=decision.plate_number,
-                                    raw_qr_text=raw_qr_str,
-                                )
-                            except Exception:
-                                pass
-                        else:
-                            decision = self.gate_flow_manager.evaluate_gate_access(
-                                ocr_plate="",
-                                ocr_confidence=0.0,
-                                qr_input=qr_result,
-                                direction=direction,
-                                camera_id=self.camera_id,
-                            )
+                        decision = self._evaluate_qr_decision(
+                            raw_qr_str=raw_qr_str,
+                            qr_scan=qr_result,
+                            detected_plate=None,
+                            ocr_conf=0.0,
+                            direction=direction,
+                        )
                         self.latest_gate_decision = decision
                         self.entity_cooldown[qr_cooldown_key] = now
                         if qr_plate_val:
                             self.entity_cooldown[f"{self.camera_id}:PLATE:{qr_plate_val}"] = now
                         if decision.action in [GateAction.OPEN, GateAction.HOLD]:
                             self.executor.submit(self._async_dispatch_qr, t_id_val, qr_plate_val or decision.plate_number or "", p_type_val, decision)
-                        logger.info(f"🚪 [CAM: {self.camera_id}] QR-Only Gate Action: {decision.action.value} ({decision.reason})")
+                        logger.info(f"🚪 [CAM: {self.camera_id}] QR-Only {self.camera_type} Gate Action: {decision.action.value} ({decision.reason})")
 
                 for vehicle in tracked_vehicles:
                     vx, vy, vw, vh = vehicle.bbox
@@ -359,21 +381,38 @@ class RecognitionWorker:
                             box_color = (0, 255, 0) if is_eligible else (0, 0, 255)
                             status_label = "ELIGIBLE" if is_eligible else "UNKNOWN PLATE"
 
-                            # Step 7b: Reconcile Plate with Scanned QR Pass
+                            # Step 7b: Reconcile Plate with Scanned QR Pass & Multi-layer Cooldown
                             direction = GateDirection.ENTRY if self.camera_type == "ENTRY" else GateDirection.EXIT
                             active_qr = self.latest_qr_scan if (self.latest_qr_scan and (now - self.qr_scanner.last_decoded_time < 5.0)) else None
-                            decision = self.gate_flow_manager.evaluate_gate_access(
-                                ocr_plate=plate_text,
-                                ocr_confidence=consensus_conf or confidence,
-                                qr_input=active_qr,
-                                direction=direction,
-                                camera_id=self.camera_id,
-                            )
-                            self.latest_gate_decision = decision
-
-                            # Step 8: Multi-layer Cooldown Deduplication
                             plate_cooldown_key = f"{self.camera_id}:PLATE:{plate_text}"
                             is_in_cooldown = (now - self.entity_cooldown.get(plate_cooldown_key, 0)) < self.COOLDOWN_SECONDS
+
+                            t_id_active = None
+                            p_type_active = None
+                            if active_qr and active_qr.validation and active_qr.validation.payload:
+                                t_id_active = active_qr.validation.payload.ticket_id
+                                p_type_active = active_qr.validation.payload.pass_type.value if active_qr.validation.payload.pass_type else None
+
+                            if is_in_cooldown and self.latest_gate_decision:
+                                decision = self.latest_gate_decision
+                            elif active_qr:
+                                decision = self._evaluate_qr_decision(
+                                    raw_qr_str=active_qr.raw_text or "",
+                                    qr_scan=active_qr,
+                                    detected_plate=plate_text,
+                                    ocr_conf=consensus_conf or confidence,
+                                    direction=direction,
+                                )
+                                self.latest_gate_decision = decision
+                            else:
+                                decision = self.gate_flow_manager.evaluate_gate_access(
+                                    ocr_plate=plate_text,
+                                    ocr_confidence=consensus_conf or confidence,
+                                    qr_input=None,
+                                    direction=direction,
+                                    camera_id=self.camera_id,
+                                )
+                                self.latest_gate_decision = decision
 
                             # Draw Plate Box & Status Banner
                             cv2.rectangle(display_frame, (abs_px, abs_py), (abs_px + pw, abs_py + ph), box_color, 3)
@@ -389,11 +428,7 @@ class RecognitionWorker:
 
                             if not is_in_cooldown:
                                 self.entity_cooldown[plate_cooldown_key] = now
-                                t_id_active = None
-                                p_type_active = None
-                                if active_qr and active_qr.validation and active_qr.validation.payload:
-                                    t_id_active = active_qr.validation.payload.ticket_id
-                                    p_type_active = active_qr.validation.payload.pass_type.value if active_qr.validation.payload.pass_type else None
+                                if t_id_active:
                                     self.entity_cooldown[f"{self.camera_id}:QR:{t_id_active}"] = now
 
                                 # Offload image saving & HTTP reporting to ThreadPool (ONCE per cooldown period)

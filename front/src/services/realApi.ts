@@ -171,6 +171,7 @@ export const realApi = {
     dispatchIn: (input: { queueEntryId: string; dispatcherId: string; remark?: string }) => post<any>('/queue/dispatch-in', input),
     dispatch: (input: any) => post<any>('/queue/dispatch', input),
     dispatchOut: (input: { queueEntryId: string; dispatcherId: string; deviceId?: string; paymentReference?: string; feeAmount?: number; paymentStatus?: string }) => post<any>('/queue/dispatch-out', input),
+    exitQrConfirm: (input: { queueEntryId?: string; plateNumber?: string; passId?: string; terminalId?: string; dispatcherId: string; feeAmount?: number; paymentReference?: string; qrRawText?: string }) => post<any>('/queue/exit-qr-confirm', input),
     confirmPayment: (input: { dispatchRecordId?: string; queueEntryId?: string; dispatcherId: string; paymentReference: string; paymentStatus?: string }) => post<any>('/queue/confirm-payment', input),
     resolveViolation: (input: { queueEntryId: string; action: 'DISPATCH_IN' | 'REJECT'; remark: string; dispatcherId: string }) => post<any>('/queue/resolve-violation', input),
   },

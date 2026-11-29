@@ -239,6 +239,7 @@ export default function QRGateScannerPage() {
             confidence: targetPlate ? parseFloat(ocrConfidence) || 0.92 : 0.0,
             qrCode: targetQr,
             direction: direction,
+            cameraId: direction === 'EXIT' ? 'CAM-EXIT-01' : 'CAM-PC-01',
             terminalId: session?.user?.terminalId || undefined,
           }),
         });
@@ -438,7 +439,9 @@ export default function QRGateScannerPage() {
     [selectedDeviceId, closeBrowserCamera, detectAllCameras, handleDecodedQrInput, plateNumber, direction]
   );
 
-  // Open / Close Host Server Directly-Connected USB Camera (CAM-PC-01)
+  const activeHostCameraId = direction === 'EXIT' ? 'CAM-EXIT-01' : 'CAM-PC-01';
+
+  // Open / Close Host Server Directly-Connected USB Camera
   const openHostCamera = async () => {
     setHostCamLoading(true);
     setCameraError(null);
@@ -447,8 +450,8 @@ export default function QRGateScannerPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          cameraId: 'CAM-PC-01',
-          terminalId: 'terminal-demo',
+          cameraId: activeHostCameraId,
+          terminalId: session?.user?.terminalId || 'terminal-demo',
           cameraType: direction,
           sourceType: 'USB',
           sourceAddress: selectedHostIdx || '0',
@@ -459,7 +462,7 @@ export default function QRGateScannerPage() {
         throw new Error(err.detail || 'Failed to open host USB camera');
       }
       setIsHostCameraOpen(true);
-      setCameraStatusMsg(`Host USB camera (Device #${selectedHostIdx}) opened on CAM-PC-01.`);
+      setCameraStatusMsg(`Host USB camera (Device #${selectedHostIdx}) opened on ${activeHostCameraId} (${direction} Gate).`);
     } catch (err: any) {
       setCameraError(err.message);
     } finally {
@@ -470,9 +473,9 @@ export default function QRGateScannerPage() {
   const closeHostCamera = async () => {
     setHostCamLoading(true);
     try {
-      await fetch('/recognition-api/cameras/stop/CAM-PC-01', { method: 'POST' });
+      await fetch(`/recognition-api/cameras/stop/${activeHostCameraId}`, { method: 'POST' });
       setIsHostCameraOpen(false);
-      setCameraStatusMsg('Host USB camera closed.');
+      setCameraStatusMsg(`Host USB camera (${activeHostCameraId}) closed.`);
     } catch (err: any) {
       setCameraError(err.message);
     } finally {
@@ -522,7 +525,7 @@ export default function QRGateScannerPage() {
         const res = await fetch('/recognition-api/cameras');
         if (!res.ok) return;
         const cams = await res.json();
-        const pcCam = Array.isArray(cams) ? cams.find((c: any) => c.cameraId === 'CAM-PC-01') : null;
+        const pcCam = Array.isArray(cams) ? cams.find((c: any) => c.cameraId === activeHostCameraId) : null;
         if (pcCam?.latest_qr?.rawText) {
           handleDecodedQrInput(pcCam.latest_qr.rawText, pcCam.latest_qr.plateNumber);
         }
@@ -532,7 +535,7 @@ export default function QRGateScannerPage() {
       } catch {}
     }, 1200);
     return () => clearInterval(timer);
-  }, [isHostCameraOpen, cameraMode, handleDecodedQrInput]);
+  }, [isHostCameraOpen, cameraMode, activeHostCameraId, handleDecodedQrInput]);
 
   // Preset Handlers for presentation
   const handlePreset = (type: 'VALID' | 'MISMATCH' | 'EXPIRED' | 'VISITOR') => {
@@ -791,13 +794,30 @@ export default function QRGateScannerPage() {
             <div className="lg:col-span-5 space-y-6">
               <Card className="overflow-hidden border-2 transition-all">
                 <CardHeader className="bg-muted/40 pb-3 border-b border-border">
-                  <CardTitle className="text-base font-semibold flex items-center justify-between">
+                  <CardTitle className="text-base font-semibold flex items-center justify-between gap-2">
                     <span className="flex items-center gap-2">
                       <DoorOpen className="h-5 w-5 text-primary" /> Barrier Gate Status
                     </span>
-                    <Badge variant="outline" className="font-mono text-xs">
-                      {direction} GATE
-                    </Badge>
+                    <div className="flex items-center gap-1 rounded-md border border-border bg-background p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setDirection('ENTRY')}
+                        className={`px-2 py-0.5 rounded font-semibold transition-all ${
+                          direction === 'ENTRY' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        ENTRY
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDirection('EXIT')}
+                        className={`px-2 py-0.5 rounded font-semibold transition-all ${
+                          direction === 'EXIT' ? 'bg-emerald-600 text-white' : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        EXIT CONFIRM
+                      </button>
+                    </div>
                   </CardTitle>
                 </CardHeader>
 
@@ -890,7 +910,10 @@ export default function QRGateScannerPage() {
                             <>
                               <Check className="h-4 w-4 shrink-0" />
                               <span>
-                                {lastDecision.queue_dispatch?.data?.message || 'Auto-routed to Incoming Pending Tab in Queue'}
+                                {lastDecision.queue_dispatch?.data?.message ||
+                                  (lastDecision.direction === 'EXIT'
+                                    ? 'Exit QR verified: Vehicle Confirmed & Exited Terminal'
+                                    : 'Auto-routed to Incoming Pending Tab in Queue')}
                               </span>
                             </>
                           )}
@@ -982,7 +1005,7 @@ export default function QRGateScannerPage() {
                           : 'text-muted-foreground hover:text-foreground'
                       }`}
                     >
-                      🔌 Server USB (CAM-PC-01)
+                      🔌 Server USB ({activeHostCameraId})
                     </button>
                   </div>
 
@@ -1159,13 +1182,13 @@ export default function QRGateScannerPage() {
                     ) : isHostCameraOpen ? (
                       <>
                         <img
-                          src="/recognition-api/preview/CAM-PC-01"
+                          src={`/recognition-api/preview/${activeHostCameraId}`}
                           alt="Host Camera Stream"
                           className="w-full h-full object-contain"
                         />
                         <div className="absolute top-2 left-2 bg-black/75 text-emerald-400 text-[10px] font-mono px-2 py-0.5 rounded flex items-center gap-1.5">
                           <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                          SERVER USB • CAM-PC-01
+                          SERVER USB • {activeHostCameraId} ({direction})
                         </div>
                       </>
                     ) : (

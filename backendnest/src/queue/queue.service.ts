@@ -6,7 +6,9 @@ import {
   DispatchInDto,
   ConfirmPaymentDto,
   ResolveViolationEntryDto,
+  ExitQrConfirmDto,
 } from './dto/queue.dto';
+import { PlateNormalizer } from '../recognition/plate-normalizer.util';
 import { QueryParamsDto } from '../common/dto/query-params.dto';
 import { EventsGateway } from '../events/events.gateway';
 import { AuditService } from '../audit/audit.service';
@@ -613,6 +615,137 @@ export class QueueService {
    */
   async dispatch(dto: DispatchVehicleDto) {
     return this.dispatchOut(dto);
+  }
+
+  /**
+   * Confirm Exit via Exit QR Scan:
+   * Resolves the active queue entry (LOADING / DETECTED_AT_EXIT / WAITING / READY_TO_DEPART)
+   * or already-dispatched recent entry for the scanned QR/plate and completes departure confirmation.
+   */
+  async confirmExitByQr(dto: ExitQrConfirmDto) {
+    const dispatcher = await this.prisma.user.findUnique({ where: { id: dto.dispatcherId } });
+    if (!dispatcher) throw new HttpException('Dispatcher not found.', HttpStatus.NOT_FOUND);
+
+    const terminalIdFilter = dto.terminalId || dispatcher.terminalId || undefined;
+    let entry: any = null;
+
+    if (dto.queueEntryId) {
+      entry = await this.prisma.queueEntry.findUnique({
+        where: { id: dto.queueEntryId },
+        include: { vehicle: true, terminal: true },
+      });
+    } else if (dto.plateNumber) {
+      const normalized = PlateNormalizer.normalize(dto.plateNumber);
+      const rawUpper = dto.plateNumber.trim().toUpperCase();
+      const plateConditions = [
+        { plateNumber: { equals: normalized, mode: 'insensitive' as const } },
+        { plateNumber: { equals: rawUpper, mode: 'insensitive' as const } },
+      ];
+
+      entry = await this.prisma.queueEntry.findFirst({
+        where: {
+          OR: plateConditions,
+          ...(terminalIdFilter ? { terminalId: terminalIdFilter } : {}),
+          status: { in: ['DETECTED_AT_EXIT', 'READY_TO_DEPART', 'LOADING', 'WAITING'] },
+        },
+        orderBy: { checkedInAt: 'desc' },
+        include: { vehicle: true, terminal: true },
+      });
+
+      if (!entry) {
+        entry = await this.prisma.queueEntry.findFirst({
+          where: {
+            OR: plateConditions,
+            ...(terminalIdFilter ? { terminalId: terminalIdFilter } : {}),
+            status: 'DISPATCHED',
+            dispatchedAt: { gte: new Date(Date.now() - 4 * 3600 * 1000) },
+          },
+          orderBy: { dispatchedAt: 'desc' },
+          include: { vehicle: true, terminal: true },
+        });
+      }
+    }
+
+    if (!entry) {
+      throw new HttpException(
+        `No active queue entry found${dto.plateNumber ? ` for plate ${dto.plateNumber}` : ''}. Confirm check-in or dispatch status first.`,
+        HttpStatus.NOT_FOUND,
+      );
+    }
+
+    const now = new Date();
+    if (entry.status === 'DISPATCHED') {
+      const recentDispatch = await this.prisma.dispatchRecord.findFirst({
+        where: {
+          vehicleId: entry.vehicleId,
+          originTerminalId: entry.terminalId,
+          dispatchTime: { gte: new Date(Date.now() - 4 * 3600 * 1000) },
+        },
+        orderBy: { dispatchTime: 'desc' },
+      });
+      if (recentDispatch && !recentDispatch.departureConfirmed) {
+        await this.prisma.dispatchRecord.update({
+          where: { id: recentDispatch.id },
+          data: { departureConfirmed: true, dispatchOutTime: now },
+        });
+      }
+      const confirmedEntry = await this.prisma.queueEntry.update({
+        where: { id: entry.id },
+        data: { exitCapturedAt: entry.exitCapturedAt || now },
+      });
+      await this.auditService.log(
+        dispatcher.name,
+        'QR_EXIT_CONFIRMED',
+        'QueueEntry',
+        entry.id,
+        `Exit QR scan confirmed physical gate exit for already-dispatched vehicle ${entry.plateNumber}${dto.passId ? ` (Pass: ${dto.passId})` : ''}.`,
+      );
+      this.eventsGateway.emitQueueUpdated({
+        type: 'EXIT_CONFIRMED',
+        queueEntry: confirmedEntry,
+        terminalId: entry.terminalId,
+      });
+      return {
+        confirmed: true,
+        alreadyDispatched: true,
+        queueEntry: this.mapEntry(confirmedEntry),
+        dispatchRecord: recentDispatch,
+        message: `Exit gate departure confirmed for ${entry.plateNumber}.`,
+      };
+    }
+
+    const refSuffix = dto.passId ? `QR-${dto.passId}` : `QR-EXIT-${Date.now().toString().slice(-6)}`;
+    const dispatchRecord = await this.dispatchOut({
+      queueEntryId: entry.id,
+      dispatcherId: dispatcher.id,
+      feeAmount: dto.feeAmount,
+      paymentStatus: 'PAID',
+      paymentReference: dto.paymentReference || refSuffix,
+    });
+
+    const updatedEntry = await this.prisma.queueEntry.update({
+      where: { id: entry.id },
+      data: {
+        exitCapturedAt: now,
+        dispatchedBy: `${dispatcher.name} (Exit QR)`,
+      },
+    });
+
+    await this.auditService.log(
+      dispatcher.name,
+      'QR_EXIT_CONFIRMED',
+      'QueueEntry',
+      entry.id,
+      `Exit QR scan confirmed & dispatched out ${entry.plateNumber}${dto.passId ? ` (Pass: ${dto.passId})` : ''}. Fee: ${dispatchRecord.feeAmount} ETB.`,
+    );
+
+    return {
+      confirmed: true,
+      alreadyDispatched: false,
+      queueEntry: this.mapEntry(updatedEntry),
+      dispatchRecord,
+      message: `Exit QR verified: ${entry.plateNumber} confirmed & exited (${dispatchRecord.feeAmount} ETB).`,
+    };
   }
 
   async getDispatchRecords(query: QueryParamsDto & { dispatcherId?: string; originTerminalId?: string }) {

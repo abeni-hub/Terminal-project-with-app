@@ -6,6 +6,7 @@ import {
   DispatchInDto,
   ConfirmPaymentDto,
   ResolveViolationEntryDto,
+  ExitQrConfirmDto,
 } from './dto/queue.dto';
 import { QueryParamsDto } from '../common/dto/query-params.dto';
 import { RequirePermissions } from '../common/decorators/permissions.decorator';
@@ -60,6 +61,13 @@ export class QueueController {
   @ApiOperation({ summary: 'Dispatch vehicle out from terminal' })
   dispatchOut(@Body() dto: DispatchVehicleDto) {
     return this.service.dispatchOut(dto);
+  }
+
+  @Post('exit-qr-confirm')
+  @RequirePermissions('queue.dispatch', 'assignments.create')
+  @ApiOperation({ summary: 'Confirm and exit vehicle in queue using Exit QR pass scan' })
+  confirmExitByQr(@Body() dto: ExitQrConfirmDto) {
+    return this.service.confirmExitByQr(dto);
   }
 
   @Post('confirm-payment')
