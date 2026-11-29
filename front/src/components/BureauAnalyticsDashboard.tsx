@@ -28,6 +28,11 @@ import {
 const BI_COLORS = ['#10b981', '#0ea5e9', '#f59e0b', '#ef4444', '#8b5cf6', '#14b8a6'];
 
 type ChartVariant = 'area' | 'bar' | 'line' | 'pie' | 'table';
+type TerminalOption = BureauAnalyticsData['filters']['terminals'][number];
+type RoutePerfItem = BureauAnalyticsData['routePerformance'][number];
+type DispatcherPerfItem = BureauAnalyticsData['dispatcherLeaderboard'][number];
+type ViolationMixItem = BureauAnalyticsData['violationsByType'][number];
+type VehicleMixItem = BureauAnalyticsData['vehicleTypeBreakdown'][number];
 type WidgetId =
   | 'kpi_summary'
   | 'custom_kpis'
@@ -185,7 +190,7 @@ export function BureauAnalyticsDashboard({
     } catch {}
   };
 
-  const { data, isLoading, isError, refetch, isFetching } = useQuery<BureauAnalyticsData>({
+  const { data: rawData, isLoading, isError, refetch, isFetching } = useQuery<BureauAnalyticsData>({
     queryKey: ['bureau-analytics', { terminalId, period, startDate, endDate, vehicleType, paymentStatus }],
     queryFn: () =>
       api.dashboard.getAnalytics({
@@ -197,6 +202,7 @@ export function BureauAnalyticsDashboard({
       }),
     refetchInterval: autoRefresh ? 15000 : false,
   });
+  const data = rawData as BureauAnalyticsData | undefined;
 
   // Widget Layout Mutators
   const toggleWidgetVisibility = (id: WidgetId) => {
@@ -242,7 +248,7 @@ export function BureauAnalyticsDashboard({
         ? 'All Terminals'
         : newKpiTerminal === 'SELECTED'
         ? data?.filters.terminalName || 'Selected'
-        : data?.filters.terminals.find((t) => t.id === newKpiTerminal)?.name || 'Terminal';
+        : data?.filters.terminals.find((t: TerminalOption) => t.id === newKpiTerminal)?.name || 'Terminal';
 
     const card: CustomKpiCard = {
       id: `kpi-${Date.now()}`,
@@ -299,14 +305,14 @@ export function BureauAnalyticsDashboard({
           subtitle: 'All Terminals (Slicer)',
         };
       }
-      const match = data.terminalBreakdown.find((t) => t.terminalId === terminalId);
+      const match = data.terminalBreakdown.find((t: TerminalBreakdownItem) => t.terminalId === terminalId);
       return {
         value: match ? match[card.metric] : 0,
         subtitle: match?.terminalName || data.filters.terminalName,
       };
     }
 
-    const specific = data.terminalBreakdown.find((t) => t.terminalId === card.terminalId);
+    const specific = data.terminalBreakdown.find((t: TerminalBreakdownItem) => t.terminalId === card.terminalId);
     return {
       value: specific ? specific[card.metric] : 0,
       subtitle: specific?.terminalName || 'Terminal',
@@ -322,13 +328,13 @@ export function BureauAnalyticsDashboard({
       'Collection Rate %', 'Dispatches Today', 'Dispatches Week', 'Dispatches Period',
       'Live Queue', 'Utilization %', 'Violations', 'Compliance %', 'Profit Share %',
     ];
-    const rows = data.terminalBreakdown.map((t) => [
+    const rows = data.terminalBreakdown.map((t: TerminalBreakdownItem) => [
       `"${t.terminalName}"`, t.code, t.status, t.profitToday, t.profitWeek,
       t.profitPeriod, t.dispatchRevenue, t.penaltyRevenue, t.collectionRatePct,
       t.dispatchesToday, t.dispatchesWeek, t.dispatchesPeriod, t.currentWaiting,
       t.utilizationPct, t.violationsCount, t.complianceRatePct, t.shareOfProfitPct,
     ]);
-    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const csvContent = [headers.join(','), ...rows.map((r: (string | number)[]) => r.join(','))].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -391,7 +397,7 @@ export function BureauAnalyticsDashboard({
   };
 
   const activeTerminalObj = useMemo(
-    () => data?.terminalBreakdown.find((t) => t.terminalId === terminalId),
+    () => data?.terminalBreakdown.find((t: TerminalBreakdownItem) => t.terminalId === terminalId),
     [data, terminalId]
   );
 
@@ -475,7 +481,7 @@ export function BureauAnalyticsDashboard({
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="ALL">All Bureau Terminals ({data.filters.terminals.length})</SelectItem>
-                  {data.filters.terminals.map((t) => (
+                  {data.filters.terminals.map((t: TerminalOption) => (
                     <SelectItem key={t.id} value={t.id}>
                       {t.name} ({t.code})
                     </SelectItem>
@@ -572,7 +578,7 @@ export function BureauAnalyticsDashboard({
               >
                 All Terminals
               </button>
-              {data.terminalBreakdown.map((t) => {
+              {data.terminalBreakdown.map((t: TerminalBreakdownItem) => {
                 const active = terminalId === t.terminalId;
                 return (
                   <button
@@ -897,7 +903,7 @@ export function BureauAnalyticsDashboard({
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {data.terminalBreakdown.map((t) => {
+                          {data.terminalBreakdown.map((t: TerminalBreakdownItem) => {
                             const selected = terminalId === t.terminalId;
                             return (
                               <TableRow
@@ -981,7 +987,7 @@ export function BureauAnalyticsDashboard({
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {data.routePerformance.map((r) => (
+                        {data.routePerformance.map((r: RoutePerfItem) => (
                           <TableRow key={r.route}>
                             <TableCell className="text-xs font-medium">{r.route}</TableCell>
                             <TableCell className="text-right font-mono text-xs">{r.dispatches}</TableCell>
@@ -1099,7 +1105,7 @@ export function BureauAnalyticsDashboard({
                         <ResponsiveContainer width="100%" height={200}>
                           <PieChart>
                             <Pie data={data.vehicleTypeBreakdown} dataKey="revenue" nameKey="type" cx="50%" cy="50%" innerRadius={42} outerRadius={72}>
-                              {data.vehicleTypeBreakdown.map((_, i) => (
+                              {data.vehicleTypeBreakdown.map((_: VehicleMixItem, i: number) => (
                                 <Cell key={i} fill={BI_COLORS[i % BI_COLORS.length]} />
                               ))}
                             </Pie>
@@ -1168,7 +1174,7 @@ export function BureauAnalyticsDashboard({
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {data.dispatcherLeaderboard.map((d) => (
+                        {data.dispatcherLeaderboard.map((d: DispatcherPerfItem) => (
                           <TableRow key={d.dispatcherId}>
                             <TableCell className="text-xs font-medium">{d.dispatcherName}</TableCell>
                             <TableCell className="text-xs text-muted-foreground">{d.terminalName}</TableCell>
@@ -1213,7 +1219,7 @@ export function BureauAnalyticsDashboard({
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {data.violationsByType.map((v) => (
+                        {data.violationsByType.map((v: ViolationMixItem) => (
                           <TableRow key={v.type}>
                             <TableCell className="text-xs font-medium">{v.type}</TableCell>
                             <TableCell className="text-right font-mono text-xs">{v.count}</TableCell>
@@ -1325,7 +1331,7 @@ export function BureauAnalyticsDashboard({
                 <SelectContent>
                   <SelectItem value="SELECTED">Follow Active Slicer Selection</SelectItem>
                   <SelectItem value="ALL">All Terminals (Bureau Total)</SelectItem>
-                  {data.filters.terminals.map((t) => (
+                  {data.filters.terminals.map((t: TerminalOption) => (
                     <SelectItem key={t.id} value={t.id}>
                       {t.name} ({t.code})
                     </SelectItem>
