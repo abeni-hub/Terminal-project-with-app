@@ -228,6 +228,13 @@ export const realApi = {
           paymentStatus: params?.paymentStatus,
         })}`,
       ),
+    getTvBoard: (params?: { period?: 'daily' | 'weekly' | 'monthly' | 'yearly'; terminalId?: string }) =>
+      get<import('@/src/types/dashboard').TvBoardData>(
+        `/dashboard/tv-board${qs({
+          period: params?.period || 'daily',
+          terminalId: params?.terminalId,
+        })}`,
+      ),
   },
 
   vehicleAccounts: {

@@ -698,4 +698,312 @@ export class DashboardService {
       violationsByType,
     };
   }
+
+  async getTvBoardAnalytics(params: { period?: string; terminalId?: string }) {
+    const period = (['daily', 'weekly', 'monthly', 'yearly'].includes((params.period || '').toLowerCase())
+      ? (params.period || 'daily').toLowerCase()
+      : 'daily') as 'daily' | 'weekly' | 'monthly' | 'yearly';
+    const filterTerminalId = params.terminalId && params.terminalId !== 'ALL' ? params.terminalId : undefined;
+
+    const now = new Date();
+    const todayStart = new Date(now);
+    todayStart.setHours(0, 0, 0, 0);
+
+    const yesterdayStart = new Date(todayStart);
+    yesterdayStart.setDate(yesterdayStart.getDate() - 1);
+
+    const weekStart = new Date(todayStart);
+    weekStart.setDate(weekStart.getDate() - 6);
+    const prevWeekStart = new Date(weekStart);
+    prevWeekStart.setDate(prevWeekStart.getDate() - 7);
+
+    const monthStart = new Date(todayStart);
+    monthStart.setDate(monthStart.getDate() - 29);
+    const prevMonthStart = new Date(monthStart);
+    prevMonthStart.setDate(prevMonthStart.getDate() - 30);
+
+    const yearStart = new Date(now.getFullYear(), 0, 1, 0, 0, 0, 0);
+    const prevYearStart = new Date(now.getFullYear() - 1, 0, 1, 0, 0, 0, 0);
+    const prevYearSameDayEnd = new Date(now);
+    prevYearSameDayEnd.setFullYear(now.getFullYear() - 1);
+
+    const [terminals, vehicles, allDispatches, allViolations, activeQueue] = await Promise.all([
+      this.prisma.terminal.findMany({ orderBy: { name: 'asc' } }),
+      this.prisma.vehicle.findMany({ select: { id: true, type: true, capacity: true } }),
+      this.prisma.dispatchRecord.findMany({
+        where: { dispatchTime: { gte: prevYearStart, lte: now } },
+        orderBy: { dispatchTime: 'asc' },
+      }),
+      this.prisma.violation.findMany({
+        where: { reportedAt: { gte: prevYearStart, lte: now } },
+      }),
+      this.prisma.queueEntry.findMany({
+        where: { status: { in: ['WAITING', 'LOADING', 'READY_TO_DEPART'] } },
+      }),
+    ]);
+
+    const vehicleMap = new Map<string, { type: string; capacity: number }>(
+      vehicles.map((v) => [v.id, { type: v.type, capacity: v.capacity || 14 }]),
+    );
+
+    const matchTerm = (tId?: string | null) => (!filterTerminalId ? true : tId === filterTerminalId);
+
+    const sumWindow = (start: Date, end: Date) => {
+      const ds = allDispatches.filter((d) => d.dispatchTime >= start && d.dispatchTime < end && matchTerm(d.originTerminalId));
+      const vs = allViolations.filter((v) => v.reportedAt >= start && v.reportedAt < end && matchTerm(v.terminalId));
+      const dispatchRev = ds.reduce((s, d) => s + (d.feeAmount || 0), 0);
+      const penaltyRev = vs.reduce((s, v) => s + (v.penaltyAmount || 0), 0);
+      const profit = Number((dispatchRev + penaltyRev).toFixed(2));
+      const seats = ds.reduce((s, d) => s + (vehicleMap.get(d.vehicleId)?.capacity || 14), 0);
+      const ops = ds.length + vs.length;
+      const compliance = ops > 0 ? Number(((ds.length / ops) * 100).toFixed(1)) : 100;
+      return { profit, dispatchRev: Number(dispatchRev.toFixed(2)), penaltyRev: Number(penaltyRev.toFixed(2)), trips: ds.length, seats, violations: vs.length, compliance, dispatches: ds, viols: vs };
+    };
+
+    const calcDelta = (curr: number, prev: number) =>
+      prev > 0 ? Number((((curr - prev) / prev) * 100).toFixed(1)) : curr > 0 ? 100 : 0;
+
+    // Horizon Benchmarks (Always shown on TV for comparison to yesterday / last week / last month / last year)
+    const dailyCur = sumWindow(todayStart, new Date(now.getTime() + 1000));
+    const dailyPrev = sumWindow(yesterdayStart, todayStart);
+
+    const weeklyCur = sumWindow(weekStart, new Date(now.getTime() + 1000));
+    const weeklyPrev = sumWindow(prevWeekStart, weekStart);
+
+    const monthlyCur = sumWindow(monthStart, new Date(now.getTime() + 1000));
+    const monthlyPrev = sumWindow(prevMonthStart, monthStart);
+
+    const yearlyCur = sumWindow(yearStart, new Date(now.getTime() + 1000));
+    const yearlyPrev = sumWindow(prevYearStart, prevYearSameDayEnd);
+
+    const activeWindow =
+      period === 'daily'
+        ? { cur: dailyCur, prev: dailyPrev, curLabel: 'Today', prevLabel: 'Yesterday' }
+        : period === 'weekly'
+        ? { cur: weeklyCur, prev: weeklyPrev, curLabel: 'This Week', prevLabel: 'Last Week' }
+        : period === 'monthly'
+        ? { cur: monthlyCur, prev: monthlyPrev, curLabel: 'This Month', prevLabel: 'Last Month' }
+        : { cur: yearlyCur, prev: yearlyPrev, curLabel: 'This Year', prevLabel: 'Last Year' };
+
+    // Build Current vs Previous Period Comparison Trend Chart
+    const comparisonTrend: Array<{
+      label: string;
+      currentProfit: number;
+      previousProfit: number;
+      currentLoads: number;
+      previousLoads: number;
+      currentTrips: number;
+      previousTrips: number;
+    }> = [];
+
+    if (period === 'daily') {
+      for (let h = 0; h <= 23; h++) {
+        const curHrDs = dailyCur.dispatches.filter((d) => d.dispatchTime.getHours() === h);
+        const prevHrDs = dailyPrev.dispatches.filter((d) => d.dispatchTime.getHours() === h);
+        const curHrVs = dailyCur.viols.filter((v) => v.reportedAt.getHours() === h);
+        const prevHrVs = dailyPrev.viols.filter((v) => v.reportedAt.getHours() === h);
+        comparisonTrend.push({
+          label: `${String(h).padStart(2, '0')}:00`,
+          currentProfit: Number((curHrDs.reduce((s, d) => s + d.feeAmount, 0) + curHrVs.reduce((s, v) => s + (v.penaltyAmount || 0), 0)).toFixed(2)),
+          previousProfit: Number((prevHrDs.reduce((s, d) => s + d.feeAmount, 0) + prevHrVs.reduce((s, v) => s + (v.penaltyAmount || 0), 0)).toFixed(2)),
+          currentLoads: curHrDs.reduce((s, d) => s + (vehicleMap.get(d.vehicleId)?.capacity || 14), 0),
+          previousLoads: prevHrDs.reduce((s, d) => s + (vehicleMap.get(d.vehicleId)?.capacity || 14), 0),
+          currentTrips: curHrDs.length,
+          previousTrips: prevHrDs.length,
+        });
+      }
+    } else if (period === 'weekly' || period === 'monthly') {
+      const days = period === 'weekly' ? 7 : 30;
+      const curStart = period === 'weekly' ? weekStart : monthStart;
+      const prevStart = period === 'weekly' ? prevWeekStart : prevMonthStart;
+      for (let i = 0; i < days; i++) {
+        const cDay = new Date(curStart);
+        cDay.setDate(curStart.getDate() + i);
+        const cNext = new Date(cDay);
+        cNext.setDate(cDay.getDate() + 1);
+
+        const pDay = new Date(prevStart);
+        pDay.setDate(prevStart.getDate() + i);
+        const pNext = new Date(pDay);
+        pNext.setDate(pDay.getDate() + 1);
+
+        const cStats = sumWindow(cDay, cNext);
+        const pStats = sumWindow(pDay, pNext);
+        comparisonTrend.push({
+          label: period === 'weekly' ? cDay.toLocaleDateString('en-US', { weekday: 'short', day: 'numeric' }) : cDay.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+          currentProfit: cStats.profit,
+          previousProfit: pStats.profit,
+          currentLoads: cStats.seats,
+          previousLoads: pStats.seats,
+          currentTrips: cStats.trips,
+          previousTrips: pStats.trips,
+        });
+      }
+    } else {
+      const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      for (let m = 0; m < 12; m++) {
+        const cMStart = new Date(now.getFullYear(), m, 1, 0, 0, 0, 0);
+        const cMEnd = new Date(now.getFullYear(), m + 1, 1, 0, 0, 0, 0);
+        const pMStart = new Date(now.getFullYear() - 1, m, 1, 0, 0, 0, 0);
+        const pMEnd = new Date(now.getFullYear() - 1, m + 1, 1, 0, 0, 0, 0);
+        const cStats = sumWindow(cMStart, cMEnd);
+        const pStats = sumWindow(pMStart, pMEnd);
+        comparisonTrend.push({
+          label: monthNames[m],
+          currentProfit: cStats.profit,
+          previousProfit: pStats.profit,
+          currentLoads: cStats.seats,
+          previousLoads: pStats.seats,
+          currentTrips: cStats.trips,
+          previousTrips: pStats.trips,
+        });
+      }
+    }
+
+    // Terminal Status Wall (live queue, load level, capacity, profit)
+    const activeStartDate =
+      period === 'daily' ? todayStart : period === 'weekly' ? weekStart : period === 'monthly' ? monthStart : yearStart;
+
+    const terminalStatuses = terminals.map((t) => {
+      const qEntries = activeQueue.filter((q) => q.terminalId === t.id);
+      const waitingCount = qEntries.filter((q) => q.status === 'WAITING').length;
+      const loadingCount = qEntries.filter((q) => q.status === 'LOADING' || q.status === 'READY_TO_DEPART').length;
+      const activeLoadCount = qEntries.length;
+      const utilizationPct = t.capacity > 0 ? Math.min(100, Math.round((activeLoadCount / t.capacity) * 100)) : 0;
+      const loadLevel = utilizationPct >= 85 ? 'CONGESTED' : utilizationPct >= 50 ? 'BUSY' : 'NORMAL';
+
+      const tTodayDs = allDispatches.filter((d) => d.originTerminalId === t.id && d.dispatchTime >= todayStart);
+      const tTodayVs = allViolations.filter((v) => v.terminalId === t.id && v.reportedAt >= todayStart);
+      const profitToday = Number((tTodayDs.reduce((s, d) => s + d.feeAmount, 0) + tTodayVs.reduce((s, v) => s + (v.penaltyAmount || 0), 0)).toFixed(2));
+
+      const tPeriodDs = allDispatches.filter((d) => d.originTerminalId === t.id && d.dispatchTime >= activeStartDate);
+      const tPeriodVs = allViolations.filter((v) => v.terminalId === t.id && v.reportedAt >= activeStartDate);
+      const profitPeriod = Number((tPeriodDs.reduce((s, d) => s + d.feeAmount, 0) + tPeriodVs.reduce((s, v) => s + (v.penaltyAmount || 0), 0)).toFixed(2));
+      const seatsMovedPeriod = tPeriodDs.reduce((s, d) => s + (vehicleMap.get(d.vehicleId)?.capacity || 14), 0);
+      const ops = tPeriodDs.length + tPeriodVs.length;
+      const compliancePct = ops > 0 ? Number(((tPeriodDs.length / ops) * 100).toFixed(1)) : 100;
+
+      return {
+        terminalId: t.id,
+        name: t.name,
+        code: t.code,
+        status: t.status,
+        loadLevel,
+        capacity: t.capacity,
+        waitingCount,
+        loadingCount,
+        activeLoadCount,
+        utilizationPct,
+        profitToday,
+        profitPeriod,
+        dispatchesPeriod: tPeriodDs.length,
+        seatsMovedPeriod,
+        compliancePct,
+      };
+    });
+
+    // Fleet Loads Breakdown
+    const fleetAgg = new Map<string, { type: string; trips: number; seats: number; revenue: number }>();
+    for (const d of activeWindow.cur.dispatches) {
+      const info = vehicleMap.get(d.vehicleId) || { type: 'MINIBUS', capacity: 14 };
+      const cur = fleetAgg.get(info.type) || { type: info.type, trips: 0, seats: 0, revenue: 0 };
+      cur.trips += 1;
+      cur.seats += info.capacity;
+      cur.revenue = Number((cur.revenue + (d.feeAmount || 0)).toFixed(2));
+      fleetAgg.set(info.type, cur);
+    }
+
+    // Route Loads Breakdown
+    const routeAgg = new Map<string, { route: string; trips: number; seats: number; revenue: number }>();
+    for (const d of activeWindow.cur.dispatches) {
+      const rName = `${d.originTerminalName} → ${d.destinationTerminalName}`;
+      const info = vehicleMap.get(d.vehicleId) || { type: 'MINIBUS', capacity: 14 };
+      const cur = routeAgg.get(rName) || { route: rName, trips: 0, seats: 0, revenue: 0 };
+      cur.trips += 1;
+      cur.seats += info.capacity;
+      cur.revenue = Number((cur.revenue + (d.feeAmount || 0)).toFixed(2));
+      routeAgg.set(rName, cur);
+    }
+
+    const activeQueueFiltered = activeQueue.filter((q) => matchTerm(q.terminalId));
+    const totalCapFiltered = filterTerminalId
+      ? terminals.find((t) => t.id === filterTerminalId)?.capacity || 50
+      : terminals.reduce((s, t) => s + (t.capacity || 0), 0) || 100;
+
+    return {
+      period,
+      terminalId: filterTerminalId || 'ALL',
+      terminalName: filterTerminalId
+        ? terminals.find((t) => t.id === filterTerminalId)?.name || filterTerminalId
+        : 'All Transport Terminals',
+      terminals: terminals.map((t) => ({ id: t.id, name: t.name, code: t.code })),
+      generatedAt: now.toISOString(),
+      labels: {
+        current: activeWindow.curLabel,
+        previous: activeWindow.prevLabel,
+      },
+      hero: {
+        profit: activeWindow.cur.profit,
+        previousProfit: activeWindow.prev.profit,
+        profitDeltaPct: calcDelta(activeWindow.cur.profit, activeWindow.prev.profit),
+        trips: activeWindow.cur.trips,
+        previousTrips: activeWindow.prev.trips,
+        tripsDeltaPct: calcDelta(activeWindow.cur.trips, activeWindow.prev.trips),
+        seatsMoved: activeWindow.cur.seats,
+        previousSeatsMoved: activeWindow.prev.seats,
+        loadsDeltaPct: calcDelta(activeWindow.cur.seats, activeWindow.prev.seats),
+        activeQueueCount: activeQueueFiltered.length,
+        totalCapacity: totalCapFiltered,
+        utilizationPct: Math.min(100, Math.round((activeQueueFiltered.length / Math.max(1, totalCapFiltered)) * 100)),
+        compliancePct: activeWindow.cur.compliance,
+        violations: activeWindow.cur.violations,
+      },
+      horizonComparisons: [
+        {
+          horizon: 'Daily (Today vs Yesterday)',
+          currentProfit: dailyCur.profit,
+          previousProfit: dailyPrev.profit,
+          profitDeltaPct: calcDelta(dailyCur.profit, dailyPrev.profit),
+          currentTrips: dailyCur.trips,
+          previousTrips: dailyPrev.trips,
+          currentLoads: dailyCur.seats,
+          previousLoads: dailyPrev.seats,
+        },
+        {
+          horizon: 'Weekly (7D vs Last Week)',
+          currentProfit: weeklyCur.profit,
+          previousProfit: weeklyPrev.profit,
+          profitDeltaPct: calcDelta(weeklyCur.profit, weeklyPrev.profit),
+          currentTrips: weeklyCur.trips,
+          previousTrips: weeklyPrev.trips,
+          currentLoads: weeklyCur.seats,
+          previousLoads: weeklyPrev.seats,
+        },
+        {
+          horizon: 'Monthly (30D vs Last Month)',
+          currentProfit: monthlyCur.profit,
+          previousProfit: monthlyPrev.profit,
+          profitDeltaPct: calcDelta(monthlyCur.profit, monthlyPrev.profit),
+          currentTrips: monthlyCur.trips,
+          previousTrips: monthlyPrev.trips,
+          currentLoads: monthlyCur.seats,
+          previousLoads: monthlyPrev.seats,
+        },
+        {
+          horizon: 'Yearly (YTD vs Last Year)',
+          currentProfit: yearlyCur.profit,
+          previousProfit: yearlyPrev.profit,
+          profitDeltaPct: calcDelta(yearlyCur.profit, yearlyPrev.profit),
+          currentTrips: yearlyCur.trips,
+          previousTrips: yearlyPrev.trips,
+          currentLoads: yearlyCur.seats,
+          previousLoads: yearlyPrev.seats,
+        },
+      ],
+      comparisonTrend,
+      terminalStatuses,
+      fleetLoads: Array.from(fleetAgg.values()).sort((a, b) => b.seats - a.seats),
+      routeLoads: Array.from(routeAgg.values()).sort((a, b) => b.revenue - a.revenue).slice(0, 8),
+    };
+  }
 }

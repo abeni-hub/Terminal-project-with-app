@@ -2,7 +2,7 @@ import {
   LayoutDashboard, Users, Building2, Route as RouteIcon, Bus, CalendarDays,
   ListOrdered, AlertTriangle, ShieldCheck, FileBarChart, ScrollText,
   Smartphone, Settings, Shield, Car, DollarSign, Camera, Scan, History, BarChart3, ShieldAlert,
-  CreditCard, WalletCards, Contact2, Send, Activity, QrCode
+  CreditCard, WalletCards, Contact2, Send, Activity, QrCode, Tv
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
@@ -25,6 +25,7 @@ export interface NavSection {
  */
 export const NAV_ITEMS: NavItem[] = [
   { label: 'Dashboard', href: '/dashboard', icon: LayoutDashboard, permission: 'dashboard.view', description: 'Operational overview' },
+  { label: 'TV Command Board', href: '/tv-display', icon: Tv, permission: 'dashboard.view', badge: 'Live TV', description: 'Wall-mounted TV broadcast metrics & comparisons' },
   { label: 'Vehicles', href: '/vehicles', icon: Bus, permission: 'vehicles.manage', description: 'Fleet records & management' },
   { label: 'Vehicle Groups', href: '/vehicle-groups', icon: Car, permission: 'groups.manage', description: 'Vehicle group management' },
   { label: 'Vehicle Accounts', href: '/vehicle-accounts', icon: WalletCards, permission: 'vehicle_account.view', description: 'Fleet balances & financial ledger' },
@@ -68,6 +69,7 @@ export const SUPER_ADMIN_SECTIONS: NavSection[] = [
     title: 'Dashboard',
     items: [
       { label: 'System Overview', href: '/dashboard', icon: LayoutDashboard, permission: 'dashboard.view', description: 'System-wide overview' },
+      { label: 'TV Command Board', href: '/tv-display', icon: Tv, permission: 'dashboard.view', badge: 'Live TV', description: 'Full-screen TV graphs for profit, terminal status & loads' },
     ],
   },
   {
@@ -141,6 +143,7 @@ export const PLANNER_SECTIONS: NavSection[] = [
     title: 'Dashboard',
     items: [
       { label: 'Planning Overview', href: '/dashboard', icon: LayoutDashboard, permission: 'dashboard.view', description: 'Planning & allocation overview' },
+      { label: 'TV Command Board', href: '/tv-display', icon: Tv, permission: 'dashboard.view', badge: 'Live TV', description: 'Control-room TV display for profit, terminal status & loads' },
     ],
   },
   {

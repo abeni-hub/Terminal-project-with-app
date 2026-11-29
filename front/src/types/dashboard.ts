@@ -158,3 +158,72 @@ export interface BureauAnalyticsData {
   peakHours: Array<{ hour: string; dispatches: number; checkIns: number }>;
   violationsByType: Array<{ type: string; count: number; penaltyAmount: number }>;
 }
+
+export interface TvTerminalStatus {
+  terminalId: string;
+  name: string;
+  code: string;
+  status: string;
+  loadLevel: 'NORMAL' | 'BUSY' | 'CONGESTED';
+  capacity: number;
+  waitingCount: number;
+  loadingCount: number;
+  activeLoadCount: number;
+  utilizationPct: number;
+  profitToday: number;
+  profitPeriod: number;
+  dispatchesPeriod: number;
+  seatsMovedPeriod: number;
+  compliancePct: number;
+}
+
+export interface TvHorizonComparison {
+  horizon: string;
+  currentProfit: number;
+  previousProfit: number;
+  profitDeltaPct: number;
+  currentTrips: number;
+  previousTrips: number;
+  currentLoads: number;
+  previousLoads: number;
+}
+
+export interface TvTrendPoint {
+  label: string;
+  currentProfit: number;
+  previousProfit: number;
+  currentLoads: number;
+  previousLoads: number;
+  currentTrips: number;
+  previousTrips: number;
+}
+
+export interface TvBoardData {
+  period: 'daily' | 'weekly' | 'monthly' | 'yearly';
+  terminalId: string;
+  terminalName: string;
+  terminals: Array<{ id: string; name: string; code: string }>;
+  generatedAt: string;
+  labels: { current: string; previous: string };
+  hero: {
+    profit: number;
+    previousProfit: number;
+    profitDeltaPct: number;
+    trips: number;
+    previousTrips: number;
+    tripsDeltaPct: number;
+    seatsMoved: number;
+    previousSeatsMoved: number;
+    loadsDeltaPct: number;
+    activeQueueCount: number;
+    totalCapacity: number;
+    utilizationPct: number;
+    compliancePct: number;
+    violations: number;
+  };
+  horizonComparisons: TvHorizonComparison[];
+  comparisonTrend: TvTrendPoint[];
+  terminalStatuses: TvTerminalStatus[];
+  fleetLoads: Array<{ type: string; trips: number; seats: number; revenue: number }>;
+  routeLoads: Array<{ route: string; trips: number; seats: number; revenue: number }>;
+}

@@ -38,6 +38,19 @@ export class DashboardController {
     });
   }
 
+  @Get('tv-board')
+  @RequirePermissions('dashboard.view')
+  @ApiOperation({ summary: 'Get Planner TV Display metrics with Daily/Weekly/Monthly/Yearly comparisons' })
+  getTvBoard(
+    @Query('period') period?: 'daily' | 'weekly' | 'monthly' | 'yearly',
+    @Query('terminalId') terminalId?: string,
+  ) {
+    return this.service.getTvBoardAnalytics({
+      period: period || 'daily',
+      terminalId,
+    });
+  }
+
   @Get('dispatcher')
   @RequirePermissions('dashboard.view')
   @ApiOperation({ summary: 'Get dispatcher dashboard for current user' })
